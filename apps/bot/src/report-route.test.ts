@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { channelReportRoute, isThreadRoot, reportPath, reportVoteRoute, rulesFirst } from './report-route.js'
+import {
+  channelReportRoute, isThreadRoot, reportPath, reportTellsNoRights, reportVoteRoute, rulesFirst
+} from './report-route.js'
 
 describe('channelReportRoute', () => {
   const base = { senderId: -1002, chatId: -1001, isAutomaticForward: false, judgeable: true }
@@ -73,6 +75,26 @@ describe('reportVoteRoute', () => {
   it('an unreadable vote is not claimed to be closed', () => {
     expect(reportVoteRoute({ status: null, tallySpam: false, reporterIsAdmin: true })).toBe('community')
     expect(reportVoteRoute({ status: null, tallySpam: false, reporterIsAdmin: false })).toBe('community')
+  })
+})
+
+describe('reportTellsNoRights', () => {
+  const routes = ['resolve', 'rerule', 'closed', 'community', 'arrival'] as const
+
+  it('a chat that lets us act is answered as before, whatever the route', () => {
+    for (const route of routes) expect(reportTellsNoRights({ blocked: false, route }), route).toBe(false)
+  })
+
+  it('a member reporting in a blocked chat is told so, on every route a member can take', () => {
+    for (const route of ['closed', 'community', 'arrival'] as const) {
+      expect(reportTellsNoRights({ blocked: true, route }), route).toBe(true)
+    }
+  })
+
+  it('an admin ruling answers from its own refused attempt instead', () => {
+    for (const route of ['resolve', 'rerule'] as const) {
+      expect(reportTellsNoRights({ blocked: true, route }), route).toBe(false)
+    }
   })
 })
 

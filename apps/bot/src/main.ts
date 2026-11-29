@@ -73,7 +73,7 @@ import {
 import { joinerSource } from './join-action.js'
 import { LlmHealth } from './llm-health.js'
 import { refusesTheReceiver, telegramErrorName } from './telegram-error.js'
-import { channelReportRoute, reportPath, reportVoteRoute, rulesFirst } from './report-route.js'
+import { channelReportRoute, reportPath, reportTellsNoRights, reportVoteRoute, rulesFirst } from './report-route.js'
 import { sendWithReplyFallback } from './reply-fallback.js'
 import { captchaLift, readMemberRestriction } from './captcha-lift.js'
 import { MemberFactsCache, isAnonymousAdminSender, type MemberFacts } from './member-facts.js'
@@ -1922,6 +1922,13 @@ const probeRights = async (chatId: number): Promise<boolean> => {
   if (lifted.length > 0) log.info('rights_restored', { chatId, lifted, missing: grantedShape(granted) })
   return !rights.cannotEnforce(chatId)
 }
+
+/**
+ * Whether this chat refuses us both rights right now — the recorded refusal,
+ * unless the cheap lookup is due and finds a right has been granted since.
+ */
+const enforcementBlocked = async (chatId: number): Promise<boolean> =>
+  rights.cannotEnforce(chatId) && !(rights.mayProbe(chatId) && await probeRights(chatId))
 
 /**
  * A vote resolved to spam (instant admin ballot or community threshold):
@@ -4071,6 +4078,9 @@ const handleReport = async (message: Message, chat: Chat, reporter: Reporter, ar
     await answerAndClear(message, chat.id, locale.report.rateLimited, 'report_refused')
     return
   }
+  // Read once, after the rate limit: the lookup behind it is a Telegram call,
+  // and a refused report must not be a way to spend one. See `reportTellsNoRights`.
+  const blocked = await enforcementBlocked(chat.id)
 
   /**
    * A report on Telegram's own arrival line, which is what people actually do
@@ -4089,10 +4099,15 @@ const handleReport = async (message: Message, chat: Chat, reporter: Reporter, ar
     // not a record: what was actually decided about this account is in the log
     // and in `pipeline_decisions`, and a thank-you left in the chat forever is
     // one more line naming somebody next to the word "report".
-    await answerAndClear(message, chat.id, locale.report.accepted, 'report_accepted')
+    if (reportTellsNoRights({ blocked, route: 'arrival' })) {
+      await answerAndClear(message, chat.id, locale.report.noRights, 'report_no_rights')
+    } else {
+      await answerAndClear(message, chat.id, locale.report.accepted, 'report_accepted')
+    }
     log.info('report', {
       chatId: chat.id, chat: chat.title ?? undefined, userId: target.id, user: target.displayName,
-      by: reporter.id, byName: reporter.displayName, messageId: replied.id, on: 'arrival'
+      by: reporter.id, byName: reporter.displayName, messageId: replied.id, on: 'arrival',
+      ...(blocked ? { blocked: true } : {})
     })
     void screenAccount({
       chat, target, reason: 'reported_arrival', replyToMessageId: replied.id,
@@ -4126,7 +4141,8 @@ const handleReport = async (message: Message, chat: Chat, reporter: Reporter, ar
   log.info('report', {
     chatId: chat.id, chat: chat.title ?? undefined, userId: target.id, user: target.displayName,
     by: reporter.id, byName: reporter.displayName, byAdmin: reporterIsAdmin, messageId: replied.id,
-    text: textPreview ? truncate(textPreview, 160) : undefined
+    text: textPreview ? truncate(textPreview, 160) : undefined,
+    ...(blocked ? { blocked: true } : {})
   })
   /**
    * Reporting and voting are different rights, on purpose. Anyone may raise
@@ -4161,14 +4177,25 @@ const handleReport = async (message: Message, chat: Chat, reporter: Reporter, ar
     log.info('report_vote_closed', {
       chatId: chat.id, userId: target.id, messageId: replied.id, status: closedStatus, by: reporter.id
     })
-    await answerAndClear(message, chat.id, locale.report.voteClosed, 'report_refused')
+    if (reportTellsNoRights({ blocked, route })) {
+      await answerAndClear(message, chat.id, locale.report.noRights, 'report_no_rights')
+    } else {
+      await answerAndClear(message, chat.id, locale.report.voteClosed, 'report_refused')
+    }
     void screenAccount({
       chat, target, reason: 'reported', replyToMessageId: replied.id,
       subjectMessageId: replied.id
     }).catch(() => { /* best-effort */ })
     return
   }
-  await dropCommand()
+  // The ballot and the screen below still run in a blocked chat — a vote
+  // teaches the stores whatever becomes of the message — but the reporter is
+  // told why nothing they can see is about to change.
+  if (reportTellsNoRights({ blocked, route })) {
+    await answerAndClear(message, chat.id, locale.report.noRights, 'report_no_rights')
+  } else {
+    await dropCommand()
+  }
 
   if (route === 'resolve' || route === 'rerule') {
     /**
@@ -7112,7 +7139,7 @@ const handleMessage = async ({ message, isEdit, albumSiblings }: IncomingMessage
   // without a restart — and, since 2026-08-07, a restart no longer resumes it
   // for free either: the refusal is a persisted fact, not an expiry the process
   // forgets when it dies.
-  if (rights.cannotEnforce(chat.id) && !(rights.mayProbe(chat.id) && await probeRights(chat.id))) {
+  if (await enforcementBlocked(chat.id)) {
     log.debug('enforcement_blocked', { chatId: chat.id, chat: chat.title ?? undefined })
     logRightsState(chat, 'all')
     const locale = resolveLocale((groupDoc as { settings?: { locale?: string } } | null)?.settings?.locale)

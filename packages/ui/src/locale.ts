@@ -488,6 +488,12 @@ export interface Locale {
      * message" to somebody who had.
      */
     channelSender: string
+    /**
+     * The chat refuses the bot both removing messages and acting on senders,
+     * so nothing a report concludes can be carried out. Said to the reporter,
+     * who is usually not an admin: it names the rights and who can grant them.
+     */
+    noRights: string
   }
 
   /** /mystats personal panel (PM only). */

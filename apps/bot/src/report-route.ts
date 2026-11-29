@@ -37,6 +37,33 @@ export const reportVoteRoute = (s: ReportVoteState): ReportVoteRoute => {
 }
 
 /**
+ * Whether a `/report` is answered "I have no rights here" instead of what its
+ * route would otherwise say.
+ *
+ * Production 2026-11-29, one comment section: the bot had been refused both
+ * rights for fifteen days. Five reports in a quarter of an hour each reached a
+ * ban verdict Telegram refused, the command was dropped, and a ballot opened
+ * whose outcome could not be enforced either (three spam votes the night
+ * before ended in two more refusals). The unasked notice had spent its two
+ * posts a fortnight earlier, so the people reporting were told nothing and
+ * concluded the bot does not detect the spam.
+ *
+ * A report is a command somebody typed, so it is owed an answer the same way
+ * an admin's failed command is (`rightsAskRoute`), outside the notice cycle.
+ *
+ * `blocked` is the chat refusing BOTH rights: with one of them left a report
+ * still changes something, and the ordinary answer stands.
+ *
+ * Not on `resolve` / `rerule`: an admin's ruling is attempted regardless and
+ * answers from what that attempt was actually refused, which is the more exact
+ * statement.
+ */
+export const reportTellsNoRights = (p: {
+  blocked: boolean
+  route: ReportVoteRoute | 'arrival'
+}): boolean => p.blocked && p.route !== 'resolve' && p.route !== 'rerule'
+
+/**
  * Whether a re-ruling on a closed vote may write the durable consequences of a
  * spam ruling — the detection against the account, the learned text, the label.
  *

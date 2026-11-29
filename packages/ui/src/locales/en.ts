@@ -440,7 +440,8 @@ export const en: Locale = {
     accepted: 'Report received, thanks.',
     oneAtATime: 'That is the join message for several people. Reply to a message from the person you are reporting.',
     voteClosed: 'The vote on this message is already closed. An admin can still decide.',
-    channelSender: 'This was posted as a channel. Only an admin can block a channel.'
+    channelSender: 'This was posted as a channel. Only an admin can block a channel.',
+    noRights: 'I see the report, but in this chat I have no rights to delete messages or ban users. The chat admins can grant them.'
   },
 
   botStats: {

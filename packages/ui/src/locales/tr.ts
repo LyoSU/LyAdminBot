@@ -436,7 +436,8 @@ export const tr: Locale = {
     accepted: 'Şikâyetini aldım, teşekkürler.',
     oneAtATime: 'Bu, birden fazla kişinin katıldığını bildiren mesaj. Şikâyet ettiğin kişinin mesajına yanıt ver.',
     voteClosed: 'Bu mesajla ilgili oylama kapandı. Kararı bir yönetici verebilir.',
-    channelSender: 'Bu bir kanal adına gönderildi. Kanalı yalnızca bir yönetici engelleyebilir.'
+    channelSender: 'Bu bir kanal adına gönderildi. Kanalı yalnızca bir yönetici engelleyebilir.',
+    noRights: 'Şikâyetini gördüm, ama bu sohbette mesajları silme ve kullanıcıları engelleme yetkim yok. Bu yetkileri sohbet yöneticileri verebilir.'
   },
 
   botStats: {
