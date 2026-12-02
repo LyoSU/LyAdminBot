@@ -2425,6 +2425,16 @@ export class MongoStore {
     messagesGlobal: number | null
     /** Longer of the two clocks, whole days; null when neither answered. */
     tenureDays: number | null
+    /**
+     * The two clocks apart: our first sight of the account anywhere, and
+     * Telegram's date for it joining THIS chat. The half-year bar of
+     * 2026-11-23 reads the second alone, so the longer of the two cannot say
+     * whether a refusal at 180 days or more is that bar working or failing:
+     * on 2026-12-02 four such refusals could be explained only by matching
+     * each to the age of a user document by hand.
+     */
+    ourDays: number | null
+    joinedDays: number | null
     detections: number
   }): Promise<void> {
     const refusal = {
@@ -2434,6 +2444,8 @@ export class MongoStore {
       inChat: params.messagesInChat,
       global: params.messagesGlobal,
       tenureDays: params.tenureDays,
+      ourDays: params.ourDays,
+      joinedDays: params.joinedDays,
       detections: params.detections
     }
     await this.votes.updateOne(

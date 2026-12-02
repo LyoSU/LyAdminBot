@@ -745,12 +745,15 @@ describe('vote lifetime', () => {
     const { store, updates } = voteStore()
     await store.noteBallotRefusal({
       chatId: -100, messageId: 5, userId: 7, reason: 'no_standing',
-      messagesInChat: 4, messagesGlobal: 11, tenureDays: 2, detections: 0
+      messagesInChat: 4, messagesGlobal: 11, tenureDays: 200, ourDays: 200, joinedDays: 3, detections: 0
     })
     const pushed = (updates[0]?.update as { $push: { refusals: { $each: Record<string, unknown>[] } } })
       .$push.refusals.$each[0]!
     expect(pushed).toMatchObject({
-      userId: 7, reason: 'no_standing', inChat: 4, global: 11, tenureDays: 2, detections: 0
+      userId: 7, reason: 'no_standing', inChat: 4, global: 11, tenureDays: 200, detections: 0,
+      // Apart, because the half-year bar reads the join date alone: 200 days
+      // known to us and 3 in this chat is a refusal that bar means to give.
+      ourDays: 200, joinedDays: 3
     })
     // Only while the question is still askable, and only once per person: five
     // taps are one refusal, and the filter and the push are one operation so
@@ -768,7 +771,7 @@ describe('vote lifetime', () => {
     const { store, updates } = voteStore()
     await store.noteBallotRefusal({
       chatId: -100, messageId: 5, userId: 7, reason: 'no_standing',
-      messagesInChat: 4, messagesGlobal: 11, tenureDays: 2, detections: 0
+      messagesInChat: 4, messagesGlobal: 11, tenureDays: 200, ourDays: 200, joinedDays: 3, detections: 0
     })
     const filter = updates[0]?.filter as { expiresAt?: { $gt: Date } }
     expect(filter.expiresAt?.$gt).toBeInstanceOf(Date)
@@ -778,7 +781,7 @@ describe('vote lifetime', () => {
     const { store, updates } = voteStore()
     await store.noteBallotRefusal({
       chatId: -100, messageId: 5, userId: 7, reason: 'known_bad',
-      messagesInChat: 0, messagesGlobal: 0, tenureDays: null, detections: 3
+      messagesInChat: 0, messagesGlobal: 0, tenureDays: null, ourDays: null, joinedDays: null, detections: 3
     })
     const push = (updates[0]?.update as { $push: { refusals: { $slice: number } } }).$push.refusals
     expect(push.$slice).toBeLessThan(0)

@@ -9060,13 +9060,15 @@ const wireCallbacks = (): void => {
         const days = (value: number | null): number | null =>
           value === null ? null : Math.round(value)
         const reason = voteEligibility(standing)
+        const ourDays = days(standing.localAgeDays)
+        const joinedDays = days(standing.joinedAgoSeconds === null ? null : standing.joinedAgoSeconds / 86400)
         log.info('vote_refused', {
           chatId, userId: query.user.id, messageId,
           reason,
           inChat: standing.messagesInChat,
           global: standing.messagesGlobal,
-          ourDays: days(standing.localAgeDays),
-          joinedDays: days(standing.joinedAgoSeconds === null ? null : standing.joinedAgoSeconds / 86400),
+          ourDays,
+          joinedDays,
           detections: standing.spamDetections
         })
         await query.answer({ text: refusal, alert: true })
@@ -9095,6 +9097,10 @@ const wireCallbacks = (): void => {
           // The pipeline's own rule for which clock to believe, not a second
           // one — see mergeTenureDays.
           tenureDays: days(mergeTenureDays(standing.localAgeDays, standing.joinedAgoSeconds)),
+          // And each clock apart, as the log line above has always had them:
+          // the half-year bar reads the join date alone.
+          ourDays,
+          joinedDays,
           detections: standing.spamDetections
         }).catch(() => { /* telemetry is best-effort */ })
         return
