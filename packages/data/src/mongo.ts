@@ -267,6 +267,24 @@ export const parseCopyKey = (id: string): { chatId: number; hash: string; userId
   return { chatId: Number(m[1]), hash: m[2]!, userId: Number(m[3]) }
 }
 
+/** The phrase-memory window, which is the `phrase_memory` TTL: 7 days. */
+export const PHRASE_WINDOW_SECONDS = 7 * 24 * 3600
+
+/**
+ * `hash:chat:user` — the hash first, unlike `copyKey`, because a line is
+ * followed ACROSS chats and the `_id` prefix is the only index the read has.
+ */
+export const phraseRowKey = (hash: string, chatId: number, userId: number): string => `${hash}:${chatId}:${userId}`
+export const phrasePrefixRange = (hash: string): { $gte: string; $lt: string } =>
+  ({ $gte: `${hash}:`, $lt: `${hash};` })
+export const parsePhraseRowKey = (id: string): { hash: string; chatId: number; userId: number } | null => {
+  const m = /^([0-9a-f]+):(-?\d+):(-?\d+)$/.exec(id)
+  if (!m) return null
+  return { hash: m[1]!, chatId: Number(m[2]), userId: Number(m[3]) }
+}
+/** Rows of one line read at most: a line this common has said what it can. */
+const PHRASE_READ_LIMIT = 200
+
 export const ensureTtlIndex = async (
   collection: Collection<Document>,
   keySpec: Document,
@@ -497,6 +515,11 @@ export class MongoStore {
    * SHADOW measurement since 2026-10-15.
    */
   get copyClusters(): Collection<Document> { return this.collection('copy_clusters') }
+  /**
+   * Which newcomer wrote which short line in which chat, for a week — see
+   * `notePhrase`. SHADOW measurement since 2026-12-02.
+   */
+  get phraseMemory(): Collection<Document> { return this.collection('phrase_memory') }
   /**
    * What Telegram refuses us, per chat. Deliberately NOT TTL-expired: unlike
    * every other collection here it holds a fact rather than an observation, and
@@ -807,6 +830,12 @@ export class MongoStore {
     // out of every chat — the 2026-08-26 lesson (`ensureUniqueIndex`).
     await this.copyClusters.createIndex({ c: 1, u: 1 }).catch((err: unknown) => {
       console.warn(`[mongo] copy_clusters.c+u index not in place (${(err as Error).message}); will retry next boot`)
+    })
+    // Phrase memory (shadow, 2026-12-02): `_id` is `hash:chat:user` and serves
+    // the read as a prefix range, so the TTL is its only index. A warning on
+    // failure for the same reason as above.
+    await ensureTtlIndex(this.phraseMemory, { at: 1 }, PHRASE_WINDOW_SECONDS).catch((err: unknown) => {
+      console.warn(`[mongo] phrase_memory TTL index not in place (${(err as Error).message}); will retry next boot`)
     })
     // `spamsignatures` is a v1 collection and v1 owns the exactHash/normalizedHash
     // indexes. The folded layer added in 2026-07-31 needs its own, or the `$or`
@@ -3127,6 +3156,49 @@ export class MongoStore {
   async taintCopy(chatId: number, hash: string): Promise<number> {
     const result = await this.copyClusters.updateMany(
       { _id: copyPrefixRange(chatId, hash) as never, r: { $exists: false } },
+      { $set: { r: true } }
+    )
+    return result.modifiedCount
+  }
+
+  /**
+   * Record that newcomer `userId` wrote the line keyed `hash` in `chatId`, and
+   * return every remembered copy of that line, this one included (shadow,
+   * 2026-12-02; the key and the reading live in the bot's `phrase-memory.ts`).
+   *
+   * No text and no message id: an edit or a replay lands on the same `_id`, and
+   * `at` is the TTL field, refreshed by a repost. One indexed write and one
+   * `_id` prefix read, bounded by `PHRASE_READ_LIMIT`.
+   */
+  async notePhrase(
+    hash: string, chatId: number, userId: number, at: Date
+  ): Promise<{ chatId: number; userId: number; at: Date; regular: boolean }[]> {
+    await this.phraseMemory.updateOne(
+      { _id: phraseRowKey(hash, chatId, userId) as never },
+      { $set: { at } },
+      { upsert: true }
+    )
+    const rows = await this.phraseMemory
+      .find({ _id: phrasePrefixRange(hash) as never }, { projection: { _id: 1, at: 1, r: 1 }, limit: PHRASE_READ_LIMIT })
+      .toArray()
+    const out: { chatId: number; userId: number; at: Date; regular: boolean }[] = []
+    for (const d of rows) {
+      const key = parsePhraseRowKey(String(d['_id']))
+      if (!key || !(d['at'] instanceof Date)) continue
+      out.push({ chatId: key.chatId, userId: key.userId, at: d['at'], regular: d['r'] === true })
+    }
+    return out
+  }
+
+  /**
+   * An established regular wrote this line: mark every remembered copy of it.
+   * Never creates a row, so a regular who wrote it BEFORE any newcomer leaves
+   * no trace — the reader of the shadow checks that case against the decision
+   * rows. Returns how many rows it marked.
+   */
+  async taintPhrase(hash: string): Promise<number> {
+    const result = await this.phraseMemory.updateMany(
+      { _id: phrasePrefixRange(hash) as never, r: { $exists: false } },
       { $set: { r: true } }
     )
     return result.modifiedCount

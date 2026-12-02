@@ -17,6 +17,7 @@ import type { Verdict } from '@lyadmin/core'
 import { VOTE_WINDOW_SECONDS } from '@lyadmin/core'
 import {
   MongoStore, copyKey, copyPrefixRange, ensureTtlIndex, ensureUniqueIndex, parseCopyKey, toRightsBlockRecord,
+  parsePhraseRowKey, phrasePrefixRange, phraseRowKey,
   trustGrantOf
 } from './mongo.js'
 import { ObjectId } from 'mongodb'
@@ -2541,6 +2542,61 @@ describe('recordLabel', () => {
     const text = String([...rows.values()][0]?.['text'])
     expect([...text].length).toBeLessThanOrEqual(1000)
     expect(text).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
+  })
+})
+
+describe('phrase memory (shadow)', () => {
+  const at = new Date('2026-12-02T10:00:00Z')
+  const H = '0123456789abcdef'
+  const phraseStore = (rows: Record<string, unknown>[]) => {
+    const calls: { op: string; args: unknown[] }[] = []
+    const store = {
+      phraseMemory: {
+        updateOne: async (...args: unknown[]) => { calls.push({ op: 'updateOne', args }); return { modifiedCount: 1 } },
+        updateMany: async (...args: unknown[]) => { calls.push({ op: 'updateMany', args }); return { modifiedCount: 3 } },
+        find: (...args: unknown[]) => { calls.push({ op: 'find', args }); return { toArray: async () => rows } }
+      }
+    }
+    return Object.assign(store, {
+      notePhrase: MongoStore.prototype.notePhrase,
+      taintPhrase: MongoStore.prototype.taintPhrase,
+      calls
+    }) as unknown as MongoStore & { calls: typeof calls }
+  }
+
+  it('keys a row hash first, so one prefix range holds a line in every chat and no other line', () => {
+    expect(phraseRowKey(H, -100, 7)).toBe(`${H}:-100:7`)
+    expect(parsePhraseRowKey(phraseRowKey(H, -100, 7))).toEqual({ hash: H, chatId: -100, userId: 7 })
+    expect(parsePhraseRowKey('garbage')).toBeNull()
+    const r = phrasePrefixRange(H)
+    const inRange = (id: string) => id >= r.$gte && id < r.$lt
+    expect(inRange(phraseRowKey(H, -100, 7))).toBe(true)
+    expect(inRange(phraseRowKey(H, -1009999999999, 123456789))).toBe(true)
+    expect(inRange(phraseRowKey(H, 5, 7))).toBe(true)
+    expect(inRange(phraseRowKey('fedcba9876543210', -100, 7))).toBe(false)
+    expect(inRange(phraseRowKey(`${H}0`, -100, 7))).toBe(false)
+  })
+
+  it('writes one minimal row, then reads the line by its prefix and drops what it cannot parse', async () => {
+    const store = phraseStore([
+      { _id: `${H}:-100:7`, at }, { _id: `${H}:-200:8`, at, r: true }, { _id: 'bad', at }, { _id: `${H}:-300:9` }
+    ])
+    expect(await store.notePhrase(H, -100, 7, at)).toEqual([
+      { chatId: -100, userId: 7, at, regular: false },
+      { chatId: -200, userId: 8, at, regular: true }
+    ])
+    expect(store.calls[0]!.args).toEqual([{ _id: `${H}:-100:7` }, { $set: { at } }, { upsert: true }])
+    expect(store.calls[1]!.args[0]).toEqual({ _id: phrasePrefixRange(H) })
+    expect((store.calls[1]!.args[1] as { limit: number }).limit).toBeGreaterThan(0)
+  })
+
+  it('marks a regular\'s line without ever creating a row', async () => {
+    const store = phraseStore([])
+    expect(await store.taintPhrase(H)).toBe(3)
+    expect(store.calls).toHaveLength(1)
+    expect(store.calls[0]!.args).toEqual([
+      { _id: phrasePrefixRange(H), r: { $exists: false } }, { $set: { r: true } }
+    ])
   })
 })
 

@@ -89,6 +89,7 @@ import {
 import { CaptchaGates, memberGone, planRestoredGate, type CaptchaGate } from './captcha-gate.js'
 import { IGNORED_CAPTCHA_ESCALATION_MS, wouldEscalateAfterIgnoredCaptcha } from './recidivism-shadow.js'
 import { COPY_CLUSTER_WINDOW_MS, copyClusterKey, copySiblings, isCopyClusterTrigger } from './copy-cluster.js'
+import { phraseKey, phraseSpread } from './phrase-memory.js'
 import { DuplicateTally } from './duplicate-tally.js'
 import { getUsersEach } from './users-each.js'
 import { parseCommand } from './command.js'
@@ -8132,6 +8133,25 @@ const handleMessage = async ({ message, isEdit, albumSiblings }: IncomingMessage
       }
       if (copyTrigger) await shadowCopyCluster(chat.id, sender.id, verdict.action)
     })().catch(() => { /* measurement must never break moderation */ })
+  }
+
+  // Phrase memory (shadow, see `phrase-memory.ts`): a newcomer's short line is
+  // remembered for a week across chats and the row says how far it had already
+  // travelled; a regular's marks it. Awaited for the newcomer only, because the
+  // row below must carry the stamp; nothing reads it to decide.
+  const phraseHash = userSender && !isEdit ? phraseKey(normalized.text) : null
+  if (phraseHash !== null) {
+    if (verdict.meta['established_regular'] === true) {
+      void store.taintPhrase(phraseHash).catch(() => { /* measurement only */ })
+    } else if (verdict.signals.some((s) => s.name === 'new_in_chat' || s.name === 'new_globally')) {
+      const copies = await store.notePhrase(phraseHash, chat.id, sender.id, new Date()).catch(() => null)
+      const spread = copies === null ? null : phraseSpread(copies, sender.id, Date.now())
+      if (spread !== null && spread.accounts > 0) {
+        verdict.meta['phraseAccounts'] = spread.accounts
+        verdict.meta['phraseChats'] = spread.chats
+        if (spread.regular) verdict.meta['phraseRegular'] = true
+      }
+    }
   }
 
   if (!isEdit && verdict.meta['established_regular'] !== true) {
