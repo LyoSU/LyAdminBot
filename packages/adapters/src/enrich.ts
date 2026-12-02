@@ -102,8 +102,20 @@ export interface ChannelPostsFacts {
 
 export const CHANNEL_POSTS_LIMIT = 20
 
-const LINK_ENTITIES: ReadonlySet<string> = new Set(['messageEntityUrl', 'messageEntityTextUrl'])
-const URL_BUTTONS: ReadonlySet<string> = new Set(['keyboardButtonUrl', 'keyboardButtonUrlAuth', 'keyboardButtonWebView', 'keyboardButtonSimpleWebView'])
+/**
+ * Typed by the schema's own constructor names, not `string`.
+ *
+ * The button set shipped on 2026-11-22 naming `keyboardButtonUrl` and its
+ * siblings — constructors TL layer 229 had already folded into one
+ * `keyboardInlineButton` with a `type`. A `Set<string>` compared against
+ * `{ _: string }` compiles for any spelling, so the count was 0 on all 499
+ * accounts stamped by 2026-12-02 and nothing said why. A name the schema drops
+ * must now fail the build instead.
+ */
+const LINK_ENTITIES: ReadonlySet<tl.TypeMessageEntity['_']> = new Set<tl.TypeMessageEntity['_']>(
+  ['messageEntityUrl', 'messageEntityTextUrl'])
+const URL_BUTTONS: ReadonlySet<tl.TypeInlineButtonType['_']> = new Set<tl.TypeInlineButtonType['_']>(
+  ['inlineButtonTypeUrl', 'inlineButtonTypeUrlAuth', 'inputInlineButtonTypeUrlAuth', 'inlineButtonTypeWebView'])
 
 export const summarizeChannelPosts = (
   messages: readonly tl.TypeMessage[], total: number | null, nowUnix: number
@@ -112,13 +124,16 @@ export const summarizeChannelPosts = (
   const dates = posts.map((m) => m.date).filter((d) => Number.isFinite(d) && d > 0)
   const newest = dates.length > 0 ? Math.max(...dates) : null
   const oldest = dates.length > 0 ? Math.min(...dates) : null
-  const buttonsOf = (m: tl.RawMessage): readonly { _: string }[] =>
-    m.replyMarkup?._ === 'replyInlineMarkup' ? m.replyMarkup.rows.flatMap((r) => r.buttons) : []
+  // `?? []` and `?.`: the types promise rows, buttons and a type, and this
+  // reads a server's answer for telemetry — a shape it did not promise costs a
+  // count, never the profile.
+  const buttonsOf = (m: tl.RawMessage): readonly tl.TypeKeyboardInlineButton[] =>
+    m.replyMarkup?._ === 'replyInlineMarkup' ? (m.replyMarkup.rows ?? []).flatMap((r) => r?.buttons ?? []) : []
   return {
     fetched: posts.length,
     total: total !== null && Number.isFinite(total) && total >= posts.length ? total : null,
     withLinks: posts.filter((m) => (m.entities ?? []).some((e) => LINK_ENTITIES.has(e._))).length,
-    withButtons: posts.filter((m) => buttonsOf(m).some((b) => URL_BUTTONS.has(b._))).length,
+    withButtons: posts.filter((m) => buttonsOf(m).some((b) => b?.type !== undefined && URL_BUTTONS.has(b.type._))).length,
     forwarded: posts.filter((m) => m.fwdFrom !== undefined).length,
     newestAgeDays: newest !== null ? Math.max(0, Math.floor((nowUnix - newest) / 86400)) : null,
     spanDays: newest !== null && oldest !== null && posts.length >= 2 ? Math.floor((newest - oldest) / 86400) : null
