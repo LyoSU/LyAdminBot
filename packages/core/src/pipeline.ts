@@ -1906,10 +1906,36 @@ const evaluateCapped = async (
       },
       signals
     )))), blob.text)
-    if (removesSender(judged.action) && !mayRemoveSender(signals)) {
-      return capUnearnedRemoval(judged)
-    }
-    return judged
+    const capped = removesSender(judged.action) && !mayRemoveSender(signals)
+      ? capUnearnedRemoval(judged)
+      : judged
+    return askOnBurst(capped)
+  }
+
+  /**
+   * A delete this stage reached is asked about, not carried out.
+   *
+   * 14 days to 2026-12-06: the stage deleted 19 messages from 17 senders in 13
+   * chats. People answered about four of them, not spam every time, and nobody
+   * answered spam. The runs read by hand: 12 conversation, 6 a member's own
+   * offer or self-promotion (two of them repeated), 1 unclear, no scam
+   * campaign. Three of the senders are regulars of the same chat since. The
+   * verdicts sat between 0.78 and 0.98 and conversation was at both ends, so
+   * confidence does not separate them. The stage decided 149 messages in that
+   * time and removed nobody.
+   *
+   * The message deleted is the one that happened to complete the run, which is
+   * not the one the classifier read: it read the run. The other window stage
+   * is held by `capLoneWord` and `holdOnChatRuling`; this one was passed over
+   * by both. Only a delete that already asks — with no vote nothing would ever
+   * take the message down. A removal the message evidence earned is left as it
+   * was: none happened in the fortnight, so there is nothing to price it on.
+   */
+  const askOnBurst = (verdict: Verdict): Verdict => {
+    if (verdict.action !== 'delete' || !verdict.needsVote) return verdict
+    if (meta['cappedFrom'] === undefined) meta['cappedFrom'] = verdict.action
+    meta['cappedBurstAsk'] = verdict.reasonCode
+    return { ...verdict, action: 'observe' as VerdictAction, requireCaptcha: false, banDurationSeconds: null }
   }
 
   /**

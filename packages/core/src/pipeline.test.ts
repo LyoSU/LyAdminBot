@@ -4500,6 +4500,58 @@ describe('evaluateMessage — a sender mid-burst', () => {
     expect(burst.resets()).toBe(0)
   })
 
+  const splitRun = () => fakeBurst([
+    burstEntry({ text: 'є робота для всіх', template: 'є робота', pSpam: 0.5 }),
+    burstEntry({ text: 'умови дуже прості', template: 'умови прості', pSpam: 0.2 })
+  ])
+  const runSays = (reasonCode: string, pSpam: number) => ({
+    classify: async () => ({ pSpam, reasonCode, evidence: null, cached: false })
+  })
+
+  it('a delete it reaches is asked about and the message stays', async () => {
+    for (const user of [undefined, newcomer]) {
+      const v = await evaluateMessage(makeInput({ msg: { text: 'пиши мені в особисті' }, ...(user ? { user } : {}) }), {
+        burst: splitRun().port, llm: runSays('job_scam', 0.93)
+      })
+      expect(v.decidedBy).toBe('burst')
+      expect(v.action).toBe('observe')
+      expect(v.needsVote).toBe(true)
+      expect(v.meta['cappedBurstAsk']).toBe(v.reasonCode)
+      expect(['delete', 'mute', 'kick', 'ban']).toContain(v.meta['cappedFrom'])
+    }
+  })
+
+  it('with voting off the delete stands: nobody would be asked', async () => {
+    const v = await evaluateMessage(makeInput({ msg: { text: 'пиши мені в особисті' }, policy: { votingEnabled: false } }), {
+      burst: splitRun().port, llm: runSays('job_scam', 0.93)
+    })
+    expect(v.decidedBy).toBe('burst')
+    expect(v.needsVote).toBe(false)
+    expect(v.meta['cappedBurstAsk']).toBeUndefined()
+    expect(v.action).not.toBe('observe')
+  })
+
+  it('whatever the classifier says about a run, the stage never deletes a message it also asks about', async () => {
+    await fc.assert(fc.asyncProperty(
+      fc.constantFrom('job_scam', 'crypto_scam', 'other_spam', 'channel_promo', 'guest_bot_promo', 'flirt_bait', 'flood', 'legit_conversation', 'unsure'),
+      fc.double({ min: 0.01, max: 0.999, noNaN: true }),
+      fc.constantFrom('soft' as const, 'standard' as const, 'strict' as const),
+      fc.boolean(), fc.boolean(),
+      async (reasonCode, pSpam, preset, isNewcomer, votingEnabled) => {
+        const v = await evaluateMessage(makeInput({
+          msg: { text: 'пиши мені в особисті' }, policy: { preset, votingEnabled }, ...(isNewcomer ? { user: newcomer } : {})
+        }), { burst: splitRun().port, llm: runSays(reasonCode, pSpam) })
+        if (v.decidedBy !== 'burst') return
+        expect(v.action === 'delete' && v.needsVote).toBe(false)
+        if (v.meta['cappedBurstAsk'] !== undefined) {
+          expect(v.action).toBe('observe')
+          expect(v.needsVote).toBe(true)
+        }
+        if (!mayRemoveSender(v.signals)) expect(removesSender(v.action)).toBe(false)
+      }
+    ))
+  })
+
   it('a quiet sender pays for nothing', async () => {
     let calls = 0
     const burst = fakeBurst([])
