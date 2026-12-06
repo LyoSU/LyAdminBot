@@ -1999,6 +1999,23 @@ export class MongoStore {
     return { ham, spam }
   }
 
+  /**
+   * How many OTHER messages of this sender in this chat were capped from a kick
+   * to delete-and-ask since `since`. Distinct messages, because an edit decides
+   * a message again. Zero when the chat answered "not spam" about the sender in
+   * that time. Served by the (chatId, userId, createdAt) index.
+   */
+  async cappedAskDeletes(chatId: number, userId: number, exceptMessageId: number, since: Date): Promise<number> {
+    const [messageIds, vouched] = await Promise.all([
+      this.decisions.distinct('messageId', {
+        chatId, userId, createdAt: { $gte: since }, action: 'delete',
+        'meta.cappedAskFirst': { $exists: true }, messageId: { $gt: 0, $ne: exceptMessageId }
+      }),
+      this.labels.countDocuments({ chatId, userId, label: 'ham', labelledAt: { $gte: since } }, { limit: 1 })
+    ])
+    return vouched > 0 ? 0 : messageIds.length
+  }
+
   /** The stored preview of a decided message, for a ruling made after a restart. */
   async getDecisionText(chatId: number, messageId: number): Promise<string | null> {
     const doc = await this.decisions.findOne(

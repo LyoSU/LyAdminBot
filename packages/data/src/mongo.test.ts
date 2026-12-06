@@ -2497,6 +2497,39 @@ describe('chatRulings', () => {
   })
 })
 
+describe('cappedAskDeletes', () => {
+  const since = new Date('2026-12-06T10:00:00Z')
+  const storeWith = (messageIds: number[], hamLabels: number, seen: Record<string, unknown>[] = []) => ({
+    decisions: {
+      distinct: async (field: string, filter: Record<string, unknown>) => {
+        seen.push({ field, ...filter })
+        return messageIds
+      }
+    },
+    labels: {
+      countDocuments: async (filter: Record<string, unknown>) => {
+        seen.push(filter)
+        return hamLabels
+      }
+    }
+  }) as unknown as MongoStore
+
+  it('counts the sender\'s other capped deletes in this chat and window, one per message', async () => {
+    const seen: Record<string, unknown>[] = []
+    const count = await MongoStore.prototype.cappedAskDeletes.call(storeWith([11, 12, 13, 14], 0, seen), -100, 42, 15, since)
+    expect(count).toBe(4)
+    expect(seen).toContainEqual({
+      field: 'messageId', chatId: -100, userId: 42, createdAt: { $gte: since }, action: 'delete',
+      'meta.cappedAskFirst': { $exists: true }, messageId: { $gt: 0, $ne: 15 }
+    })
+    expect(seen).toContainEqual({ chatId: -100, userId: 42, label: 'ham', labelledAt: { $gte: since } })
+  })
+
+  it('a "not spam" answer about the sender in the window zeroes the count', async () => {
+    expect(await MongoStore.prototype.cappedAskDeletes.call(storeWith([11, 12, 13, 14, 16], 1), -100, 42, 15, since)).toBe(0)
+  })
+})
+
 describe('recordLabel', () => {
   const labelStore = () => {
     const rows = new Map<string, Record<string, unknown>>()

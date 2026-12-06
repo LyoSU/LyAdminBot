@@ -23,7 +23,7 @@ import {
   accountVerdict, hasBanGradeAccountVerdict, extractUserSignals, PROFILE_EVIDENCE_SIGNALS,
   accountScreenAllowed, accountScreenRemoves, accountScreenUnasked, hardVerdictSourceOf, PRESET_THRESHOLDS,
   captchaBlockers, TIMED_BAN_SECONDS, VOTE_WINDOW_SECONDS, LLM_CLEARANCE_TTL_MS, expiryOutcome,
-  CHAT_RULING_WINDOW_DAYS,
+  CHAT_RULING_WINDOW_DAYS, PERSISTENT_ASK_WINDOW_MS,
   createProfileRecheckQueue, profileRecheckOutcome, wantsProfileRecheck,
   PROFILE_RECHECK_DELAYS_MS, PROFILE_RECHECK_MAX_PENDING, metronomeShape, trailingMetronome, joinRequestVerdict,
   type AccountAction, type CaptchaBlocker,
@@ -133,6 +133,11 @@ const buildPorts = (): PipelinePorts => {
     chatRulings: {
       rulings: (chatId, reasonCode) => store.chatRulings(
         chatId, [reasonCode], new Date(Date.now() - CHAT_RULING_WINDOW_DAYS * 86_400_000)
+      )
+    },
+    askHistory: {
+      cappedDeletes: (chatId, userId, exceptMessageId) => store.cappedAskDeletes(
+        chatId, userId, exceptMessageId, new Date(Date.now() - PERSISTENT_ASK_WINDOW_MS)
       )
     },
     signatures: signaturePort,

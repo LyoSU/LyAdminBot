@@ -45,7 +45,7 @@ import {
   OUTSIDE_EVIDENCE_SIGNALS,
   ARRIVAL_EVIDENCE_SIGNALS,
   LONE_WORD_HOLD_BELOW,
-  HARD_VOICE_SIGNALS, SOFT_VOICE_HOLD_BELOW,
+  HARD_VOICE_SIGNALS, SOFT_VOICE_HOLD_BELOW, PERSISTENT_ASK_MIN_PRIOR,
   SELF_PRESENTATION_SIGNALS,
   PRESET_THRESHOLDS, captchaBlockers, chatToleratesAct, TIMED_BAN_SECONDS,
   VOTE_SKIP_REASON_CODES,
@@ -432,7 +432,44 @@ interface VerdictDraft {
   reasonEvidence: string | null
 }
 
+/**
+ * A kick capped to delete-and-ask is given back when the sender has gone on
+ * posting through the deletes — see `PERSISTENT_ASK_MIN_PRIOR` for the numbers.
+ *
+ * Applied to the finished verdict, after every cap: a message another hold left
+ * up (`observe`) is not a delete and is not escalated, and neither is a delete
+ * that was never a kick. The reason code, the vote and the notice stay as they
+ * were; only the act the policy first chose comes back. A failed read leaves
+ * the delete, recorded like any other port failure.
+ */
+export const escalatePersistentAsk = async (
+  verdict: Verdict, chatId: number, userId: number, messageId: number, ports: PipelinePorts
+): Promise<Verdict> => {
+  if (verdict.action !== 'delete') return verdict
+  if (verdict.meta['cappedAskFirst'] === undefined || verdict.meta['cappedFrom'] !== 'kick') return verdict
+  if (!ports.askHistory) return verdict
+  let prior: number
+  try {
+    prior = await ports.askHistory.cappedDeletes(chatId, userId, messageId)
+  } catch {
+    verdict.meta['portError_ask_history'] = true
+    if (typeof verdict.meta['portErrors'] === 'number') verdict.meta['portErrors'] += 1
+    return verdict
+  }
+  if (!(prior >= PERSISTENT_ASK_MIN_PRIOR)) return verdict
+  verdict.meta['escalatedPersistence'] = prior
+  return { ...verdict, action: 'kick' as VerdictAction }
+}
+
 export const evaluateMessage = async (
+  received: EvaluationInput,
+  ports: PipelinePorts
+): Promise<Verdict> => escalatePersistentAsk(
+  await evaluateCapped(received, ports),
+  received.message.chatId, received.user.id, received.message.messageId, ports
+)
+
+const evaluateCapped = async (
   received: EvaluationInput,
   ports: PipelinePorts
 ): Promise<Verdict> => {

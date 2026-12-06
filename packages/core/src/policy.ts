@@ -233,6 +233,28 @@ export const ASK_BEFORE_KICK_REASON_CODES: ReadonlySet<string> = new Set([
 ])
 
 /**
+ * How many earlier messages of one sender, in one chat, capped from a kick to
+ * delete-and-ask inside `PERSISTENT_ASK_WINDOW_MS` give the kick back — see
+ * `escalatePersistentAsk`.
+ *
+ * The cap waits for the chat's answer, and a chat that never answers leaves the
+ * sender in place: production 2026-12-06, one account posted the same line 12
+ * times in 84 minutes and each copy was deleted and nothing else. Repetition
+ * itself does not separate them. 14 days to that date, 106 capped kicks: five
+ * senders carried an observed-repetition signal, and four of the five were not
+ * campaigns (one the chat later answered not-spam about and who became a
+ * regular, three who wrote ordinary messages afterwards). What the fifth did
+ * that none of the others did was go on after being deleted: the most any
+ * other sender reached was three capped deletes, inside two minutes.
+ *
+ * One sender in a fortnight is what this is set on, which is why the bar is
+ * a fifth message and the act it restores is the kick the policy had already
+ * chosen, not a ban.
+ */
+export const PERSISTENT_ASK_MIN_PRIOR = 4
+export const PERSISTENT_ASK_WINDOW_MS = 60 * 60 * 1000
+
+/**
  * Reasons on which a chat's own past answers decide whether a message waits for
  * its vote, instead of being deleted first.
  *

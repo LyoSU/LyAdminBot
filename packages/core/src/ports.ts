@@ -314,8 +314,19 @@ export interface ChatRulingsPort {
   rulings(chatId: number, reasonCode: string): Promise<{ ham: number; spam: number }>
 }
 
+/**
+ * What this sender has already been asked about in this chat: how many of their
+ * OTHER messages were capped from a kick to delete-and-ask inside
+ * `PERSISTENT_ASK_WINDOW_MS`. Zero when the chat answered "not spam" about the
+ * sender in that time — an answer is what the cap waits for.
+ */
+export interface AskHistoryPort {
+  cappedDeletes(chatId: number, userId: number, exceptMessageId: number): Promise<number>
+}
+
 export interface PipelinePorts {
   chatRulings?: ChatRulingsPort
+  askHistory?: AskHistoryPort
   signatures?: SignaturePort
   velocity?: VelocityPort
   vectors?: VectorPort

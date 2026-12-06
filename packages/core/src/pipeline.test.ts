@@ -6,11 +6,11 @@ import type {
 } from './types.js'
 import type { BurstEntry, BurstPort, ModerationResult, PipelinePorts, SessionPort } from './ports.js'
 import {
-  evaluateMessage, LLM_GREY_LOW, LLM_SOLE_WITNESS_SCORE, otherSpamObserveShadow, softVoiceHoldShadow, PROFILE_HOLD_SECONDS,
+  evaluateMessage, escalatePersistentAsk, LLM_GREY_LOW, LLM_SOLE_WITNESS_SCORE, otherSpamObserveShadow, softVoiceHoldShadow, PROFILE_HOLD_SECONDS,
   SHORT_WAVE_MIN_ACCOUNTS, SHORT_WAVE_MIN_CHATS
 } from './pipeline.js'
 import {
-  ARRIVAL_EVIDENCE_SIGNALS, CHAT_RULED_REASON_CODES, HARD_VOICE_SIGNALS, LONE_WORD_HOLD_BELOW, SOFT_VOICE_HOLD_BELOW, OBSERVED_REPETITION_SIGNALS, OUTSIDE_EVIDENCE_SIGNALS, SELF_PRESENTATION_SIGNALS, isEnforcementAction, removesSender, PRESET_THRESHOLDS, TIMED_BAN_SECONDS, VOTE_SKIP_REASON_CODES,
+  ARRIVAL_EVIDENCE_SIGNALS, CHAT_RULED_REASON_CODES, HARD_VOICE_SIGNALS, LONE_WORD_HOLD_BELOW, PERSISTENT_ASK_MIN_PRIOR, SOFT_VOICE_HOLD_BELOW, OBSERVED_REPETITION_SIGNALS, OUTSIDE_EVIDENCE_SIGNALS, SELF_PRESENTATION_SIGNALS, isEnforcementAction, removesSender, PRESET_THRESHOLDS, TIMED_BAN_SECONDS, VOTE_SKIP_REASON_CODES,
   VOTE_SKIP_MIN_AGREEMENT, VOTE_SKIP_MIN_LABELS
 } from './policy.js'
 import { contentEvidence, hasSenderStanding, mayRemoveSender } from './score.js'
@@ -2601,6 +2601,78 @@ describe('evaluateMessage — content-confirmation cap (2026-07-30 FP)', () => {
       expect(v.needsVote).toBe(true)
       expect(v.meta['cappedFrom']).toBe('kick')
       expect(v.meta['cappedAskFirst']).toBe('other_spam')
+    })
+
+    const asked = (prior: number | Error, seen: number[][] = []) => ({
+      askHistory: {
+        cappedDeletes: async (chatId: number, userId: number, exceptMessageId: number) => {
+          seen.push([chatId, userId, exceptMessageId])
+          if (prior instanceof Error) throw prior
+          return prior
+        }
+      }
+    })
+
+    it('a sender who went on through the deletes gets the kick back, with the question still asked', async () => {
+      const seen: number[][] = []
+      const input = makeInput(ad)
+      const v = await evaluateMessage(input, { ...llmSays('other_spam', 0.8), ...asked(PERSISTENT_ASK_MIN_PRIOR, seen) })
+      expect(v.action).toBe('kick')
+      expect(v.reasonCode).toBe('other_spam')
+      expect(v.needsVote).toBe(true)
+      expect(v.meta['cappedAskFirst']).toBe('other_spam')
+      expect(v.meta['escalatedPersistence']).toBe(PERSISTENT_ASK_MIN_PRIOR)
+      expect(seen).toEqual([[input.message.chatId, input.user.id, input.message.messageId]])
+    })
+
+    it('below the bar the delete stays', async () => {
+      const v = await evaluateMessage(makeInput(ad), {
+        ...llmSays('other_spam', 0.8), ...asked(PERSISTENT_ASK_MIN_PRIOR - 1)
+      })
+      expect(v.action).toBe('delete')
+      expect(v.meta['escalatedPersistence']).toBeUndefined()
+    })
+
+    it('a failed read leaves the delete and is counted as a port failure', async () => {
+      const calm = await evaluateMessage(makeInput(ad), llmSays('other_spam', 0.8))
+      const v = await evaluateMessage(makeInput(ad), { ...llmSays('other_spam', 0.8), ...asked(new Error('down')) })
+      expect(v.action).toBe('delete')
+      expect(v.meta['portError_ask_history']).toBe(true)
+      expect(v.meta['portErrors']).toBe(Number(calm.meta['portErrors'] ?? 0) + 1)
+    })
+
+    it('a verdict that was never a capped kick does not ask the history at all', async () => {
+      const seen: number[][] = []
+      for (const [reason, pSpam] of [['job_scam', 0.8], ['other_spam', 0.9], ['other_spam', 0.1]] as const) {
+        const without = await evaluateMessage(makeInput(ad), llmSays(reason, pSpam))
+        const withPort = await evaluateMessage(makeInput(ad), { ...llmSays(reason, pSpam), ...asked(99, seen) })
+        expect(withPort.action, reason).toBe(without.action)
+        expect(withPort.meta['escalatedPersistence']).toBeUndefined()
+      }
+      expect(seen).toEqual([])
+    })
+
+    it('whatever the verdict and the count, only a capped ask-first delete at the bar changes, and only into a kick', async () => {
+      await fc.assert(fc.asyncProperty(
+        fc.constantFrom('observe', 'delete', 'mute', 'kick', 'ban', 'none'),
+        fc.constantFrom(undefined, 'other_spam', 'private_invite_new'),
+        fc.constantFrom(undefined, 'kick', 'ban', 'mute'),
+        fc.oneof(fc.integer({ min: -3, max: 40 }), fc.constantFrom(Number.NaN, Number.POSITIVE_INFINITY)),
+        fc.boolean(),
+        async (action, askFirst, cappedFrom, prior, hasPort) => {
+          const meta: Record<string, string | number | boolean> = {}
+          if (askFirst !== undefined) meta['cappedAskFirst'] = askFirst
+          if (cappedFrom !== undefined) meta['cappedFrom'] = cappedFrom
+          const verdict = { action, reasonCode: 'other_spam', needsVote: true, pSpam: 0.8, signals: [], meta } as never
+          const out = await escalatePersistentAsk(verdict, -100, 42, 7, hasPort ? asked(prior) : {})
+          const eligible = hasPort && action === 'delete' && askFirst !== undefined && cappedFrom === 'kick' &&
+            prior >= PERSISTENT_ASK_MIN_PRIOR
+          expect(out.action).toBe(eligible ? 'kick' : action)
+          expect(out.meta['escalatedPersistence']).toBe(eligible ? prior : undefined)
+          expect(out.reasonCode).toBe('other_spam')
+          expect(out.needsVote).toBe(true)
+        }
+      ))
     })
 
     it('a reason that names the harm still kicks at the same score', async () => {
