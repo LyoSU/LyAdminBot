@@ -45,6 +45,7 @@ import {
   OUTSIDE_EVIDENCE_SIGNALS,
   ARRIVAL_EVIDENCE_SIGNALS,
   LONE_WORD_HOLD_BELOW,
+  HARD_VOICE_SIGNALS, SOFT_VOICE_HOLD_BELOW,
   SELF_PRESENTATION_SIGNALS,
   PRESET_THRESHOLDS, captchaBlockers, chatToleratesAct, TIMED_BAN_SECONDS,
   VOTE_SKIP_REASON_CODES,
@@ -153,6 +154,37 @@ export const otherSpamObserveShadow = (
   if (names.has('is_reply')) return 'reply'
   if (!names.has('new_in_chat')) return 'not_newcomer'
   return null
+}
+/**
+ * Whether a classifier delete that asks the chat stands on soft voices alone,
+ * and which ones. Shadow only: the answer is stamped on the decision row as
+ * `shadowSoftVoice` and nothing acts on it.
+ *
+ * `capLoneWord` holds a delete nothing else speaks for. This reads the rows it
+ * passes over because something did speak — but only that the sender had just
+ * arrived or dressed the account up, with the classifier itself under
+ * `SOFT_VOICE_HOLD_BELOW`. 14 days to 2026-12-06: 25 such deletes in 17 chats,
+ * answered 8 not-spam to 3 spam, 14 unanswered; read by hand, the unanswered
+ * were about 6 legitimate, 5 spam and 3 unclear, the spam being harm the model
+ * filed under a vague reason. Every other delete on these reasons was answered
+ * 25 to 151. Too few to act on, and ballots on deleted messages do not say how
+ * a message left up would be answered.
+ *
+ * `none` marks a delete under the bar with no voice at all — a path that does
+ * not run `capLoneWord`.
+ */
+export const softVoiceHoldShadow = (
+  verdict: Pick<Verdict, 'decidedBy' | 'reasonCode' | 'action' | 'signals' | 'needsVote' | 'pSpam'>
+): string | null => {
+  if (verdict.action !== 'delete' || !verdict.needsVote) return null
+  if (verdict.decidedBy !== 'llm' && verdict.decidedBy !== 'llm_cached' && verdict.decidedBy !== 'session') return null
+  if (!CHAT_RULED_REASON_CODES.has(verdict.reasonCode)) return null
+  if (!(verdict.pSpam < SOFT_VOICE_HOLD_BELOW)) return null
+  if (verdict.signals.some((sig) => HARD_VOICE_SIGNALS.has(sig.name))) return null
+  const soft = verdict.signals
+    .filter((sig) => ARRIVAL_EVIDENCE_SIGNALS.has(sig.name) || SELF_PRESENTATION_SIGNALS.has(sig.name))
+    .map((sig) => sig.name)
+  return soft.length > 0 ? [...new Set(soft)].sort().join(',') : 'none'
 }
 /**
  * The farm's shape lives beside the hold policy that reads it (see
@@ -858,15 +890,19 @@ export const evaluateMessage = async (
    * that already stopped removing anybody and only records that it looked.
    */
   /**
-   * Two shadow readings of a classifier verdict, stamped after every cap so
+   * Three shadow readings of a classifier verdict, stamped after every cap so
    * they describe what was actually done: whether its quoted evidence is in the
-   * text it judged (`evidenceGrounding`), and whether the vague category would
-   * have been held (`otherSpamObserveShadow`). Neither changes the verdict.
+   * text it judged (`evidenceGrounding`), whether the vague category would
+   * have been held (`otherSpamObserveShadow`), and whether an unsure delete
+   * stands on soft voices alone (`softVoiceHoldShadow`). None changes the
+   * verdict.
    */
   const stampLlmShadow = (verdict: Verdict, judgedText: string): Verdict => {
     meta['llmEvidence'] = evidenceGrounding(verdict.reasonEvidence, judgedText)
     const held = otherSpamObserveShadow(verdict)
     if (held !== null) meta['shadowObserve'] = held
+    const softVoice = softVoiceHoldShadow(verdict)
+    if (softVoice !== null) meta['shadowSoftVoice'] = softVoice
     return verdict
   }
 

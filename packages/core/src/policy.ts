@@ -366,6 +366,29 @@ export const ARRIVAL_EVIDENCE_SIGNALS: ReadonlySet<string> = new Set([
 export const LONE_WORD_HOLD_BELOW = 0.95
 
 /**
+ * The voices that say something about the text or the account beyond how the
+ * sender looks or when they turned up: the same thing seen again, a copy of
+ * known spam, a fact on the account's record. Everything in
+ * `OUTSIDE_EVIDENCE_SIGNALS` that is not self-presentation, plus observed
+ * repetition. Arrival and presentation are the soft voices left out.
+ */
+export const HARD_VOICE_SIGNALS: ReadonlySet<string> = new Set([
+  ...[...OUTSIDE_EVIDENCE_SIGNALS].filter((name) => !SELF_PRESENTATION_SIGNALS.has(name)),
+  ...OBSERVED_REPETITION_SIGNALS
+])
+/**
+ * Below this a classifier delete spoken for by soft voices alone is stamped
+ * `shadowSoftVoice` — see `softVoiceHoldShadow`. Shadow only.
+ *
+ * 14 days to 2026-12-06, classifier deletes that ask on chat-ruled reasons,
+ * 418: below 0.85 people answered 10 not-spam to 7 spam, at 0.85 to 0.95 16 to
+ * 81, above 7 to 66. The same text put to the model again changed sides 6
+ * times in 7 when the first answer was a spam verdict under 0.85, and 0 in 19
+ * at 0.95 and up. A cut at 0.90 was answered 12 to 11.
+ */
+export const SOFT_VOICE_HOLD_BELOW = 0.85
+
+/**
  * Reason codes whose capped verdict resolves the account without opening a
  * vote, because the community's own answer to the vote is not in doubt.
  *

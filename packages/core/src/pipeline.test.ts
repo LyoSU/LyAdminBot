@@ -6,11 +6,11 @@ import type {
 } from './types.js'
 import type { BurstEntry, BurstPort, ModerationResult, PipelinePorts, SessionPort } from './ports.js'
 import {
-  evaluateMessage, LLM_GREY_LOW, LLM_SOLE_WITNESS_SCORE, otherSpamObserveShadow, PROFILE_HOLD_SECONDS,
+  evaluateMessage, LLM_GREY_LOW, LLM_SOLE_WITNESS_SCORE, otherSpamObserveShadow, softVoiceHoldShadow, PROFILE_HOLD_SECONDS,
   SHORT_WAVE_MIN_ACCOUNTS, SHORT_WAVE_MIN_CHATS
 } from './pipeline.js'
 import {
-  ARRIVAL_EVIDENCE_SIGNALS, CHAT_RULED_REASON_CODES, LONE_WORD_HOLD_BELOW, OBSERVED_REPETITION_SIGNALS, OUTSIDE_EVIDENCE_SIGNALS, SELF_PRESENTATION_SIGNALS, isEnforcementAction, removesSender, PRESET_THRESHOLDS, TIMED_BAN_SECONDS, VOTE_SKIP_REASON_CODES,
+  ARRIVAL_EVIDENCE_SIGNALS, CHAT_RULED_REASON_CODES, HARD_VOICE_SIGNALS, LONE_WORD_HOLD_BELOW, SOFT_VOICE_HOLD_BELOW, OBSERVED_REPETITION_SIGNALS, OUTSIDE_EVIDENCE_SIGNALS, SELF_PRESENTATION_SIGNALS, isEnforcementAction, removesSender, PRESET_THRESHOLDS, TIMED_BAN_SECONDS, VOTE_SKIP_REASON_CODES,
   VOTE_SKIP_MIN_AGREEMENT, VOTE_SKIP_MIN_LABELS
 } from './policy.js'
 import { contentEvidence, hasSenderStanding, mayRemoveSender } from './score.js'
@@ -2762,6 +2762,43 @@ describe('evaluateMessage — content-confirmation cap (2026-07-30 FP)', () => {
             expect(raised(v, ARRIVAL_EVIDENCE_SIGNALS) || raised(v, OUTSIDE_EVIDENCE_SIGNALS) || raised(v, OBSERVED_REPETITION_SIGNALS)).toBe(false)
           }), { numRuns: 60 })
       })
+
+      // Shadow, 2026-12-06: 25 unsure deletes in 14 days stood on arrival or
+      // presentation alone, answered 8 "not spam" to 3 "spam", 14 unanswered.
+      it('an unsure delete of an account that only arrived is stamped, and stays a delete', async () => {
+        const stamped = []
+        for (const pSpam of [0.6, 0.7, 0.8, 0.84]) {
+          const v = await evaluateMessage(makeInput(ad), llmSays('channel_promo', pSpam))
+          if (v.meta['shadowSoftVoice'] !== undefined) stamped.push(v)
+        }
+        expect(stamped.length).toBeGreaterThan(0)
+        for (const v of stamped) {
+          expect(v.action).toBe('delete')
+          expect(v.meta['cappedLoneWord']).toBeUndefined()
+          expect(raised(v, ARRIVAL_EVIDENCE_SIGNALS)).toBe(true)
+        }
+      })
+
+      it('the stamp describes the verdict and never a hard voice, for any reason, confidence and preset', async () => {
+        await fc.assert(fc.asyncProperty(
+          fc.constantFrom(...CHAT_RULED_REASON_CODES, 'job_scam', 'phishing'),
+          fc.double({ min: 0.5, max: 0.999, noNaN: true }),
+          fc.constantFrom('soft' as const, 'standard' as const, 'strict' as const),
+          fc.boolean(), fc.boolean(),
+          async (reasonCode, pSpam, preset, fresh, repeats) => {
+            const v = await evaluateMessage(makeInput({ ...(fresh ? ad : known), policy: { preset } }), {
+              ...llmSays(reasonCode, pSpam),
+              ...(repeats ? { velocity: { check: async () => ({ exceeded: true, singleAuthor: true }) } } : {})
+            })
+            expect(v.meta['shadowSoftVoice']).toEqual(softVoiceHoldShadow(v) ?? undefined)
+            if (v.meta['shadowSoftVoice'] === undefined) return
+            expect(v.action).toBe('delete')
+            expect(v.needsVote).toBe(true)
+            expect(CHAT_RULED_REASON_CODES.has(v.reasonCode)).toBe(true)
+            expect(v.pSpam).toBeLessThan(SOFT_VOICE_HOLD_BELOW)
+            expect(raised(v, HARD_VOICE_SIGNALS)).toBe(false)
+          }), { numRuns: 80 })
+      })
     })
 
     // 14 days to 2026-11-23: 61 content deletes on replies, 18 reversed; closed
@@ -4744,6 +4781,46 @@ describe('otherSpamObserveShadow', () => {
     expect(otherSpamObserveShadow(v({ decidedBy: 'score', signals: [] as never }))).toBeNull()
     expect(otherSpamObserveShadow(v({ action: 'none', signals: [] as never }))).toBeNull()
     expect(otherSpamObserveShadow(v({ action: 'observe', signals: [] as never }))).toBeNull()
+  })
+})
+
+describe('softVoiceHoldShadow', () => {
+  const v = (over: Partial<Parameters<typeof softVoiceHoldShadow>[0]> = {}) => ({
+    decidedBy: 'llm' as const, reasonCode: 'other_spam', action: 'delete' as const, needsVote: true, pSpam: 0.8,
+    signals: [{ name: 'new_in_chat' }, { name: 'sleeper_awakened' }] as never, ...over
+  })
+  const named = (...names: string[]) => names.map((name) => ({ name })) as never
+
+  it('names the soft voices an unsure delete stands on, sorted and once each', () => {
+    expect(softVoiceHoldShadow(v())).toBe('sleeper_awakened')
+    expect(softVoiceHoldShadow(v({ signals: named('just_joined', 'avatar_recently_set', 'just_joined') })))
+      .toBe('avatar_recently_set,just_joined')
+    expect(softVoiceHoldShadow(v({ decidedBy: 'session', signals: named('custom_emoji_heavy') }))).toBe('custom_emoji_heavy')
+    expect(softVoiceHoldShadow(v({ signals: named('new_in_chat') }))).toBe('none')
+  })
+
+  it('every hard voice keeps the row unstamped', () => {
+    expect(HARD_VOICE_SIGNALS.size).toBeGreaterThan(0)
+    for (const hard of HARD_VOICE_SIGNALS) {
+      expect(softVoiceHoldShadow(v({ signals: named('sleeper_awakened', hard) })), hard).toBeNull()
+    }
+  })
+
+  it('no soft voice is also a hard one', () => {
+    for (const name of [...ARRIVAL_EVIDENCE_SIGNALS, ...SELF_PRESENTATION_SIGNALS]) {
+      expect(HARD_VOICE_SIGNALS.has(name), name).toBe(false)
+    }
+  })
+
+  it('leaves a sure verdict, a harm reason, a verdict that asks nobody, another action and another stage', () => {
+    expect(softVoiceHoldShadow(v({ pSpam: SOFT_VOICE_HOLD_BELOW }))).toBeNull()
+    expect(softVoiceHoldShadow(v({ pSpam: Number.NaN }))).toBeNull()
+    expect(softVoiceHoldShadow(v({ reasonCode: 'job_scam' }))).toBeNull()
+    expect(softVoiceHoldShadow(v({ needsVote: false }))).toBeNull()
+    expect(softVoiceHoldShadow(v({ action: 'observe' }))).toBeNull()
+    expect(softVoiceHoldShadow(v({ action: 'mute' }))).toBeNull()
+    expect(softVoiceHoldShadow(v({ decidedBy: 'score' }))).toBeNull()
+    expect(softVoiceHoldShadow(v({ decidedBy: 'burst' }))).toBeNull()
   })
 })
 
