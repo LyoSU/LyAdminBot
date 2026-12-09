@@ -854,7 +854,7 @@ describe('vote lifetime', () => {
     const claimed = await store.claimExpiredVotes()
     expect(claimed).toEqual([
       {
-        chatId: -100, messageId: 5, targetUserId: 42, promptMessageId: 900,
+        chatId: -100, messageId: 5, targetUserId: 42, promptMessageId: 900, summonMessageId: null,
         // Carried out with the claim, because expiry is the one outcome with
         // nothing to show for itself: without these the log can count the
         // questions that lapsed but never say whether anybody tried to answer.

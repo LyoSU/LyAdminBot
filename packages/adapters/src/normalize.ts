@@ -297,12 +297,48 @@ const mapMedia = (msg: Message): { attachments: MessageAttachmentInfo[]; extraTe
  * the target apart, `hidden: true`, so `hidden_url` can compare them. A phone
  * or email node contributes its value beside its words, so the phone regex
  * sees the number even when the words are "call me".
+ *
+ * Everything else a reader can tap is recorded where the same thing on an
+ * ordinary message is (2026-12-09). Until then a rich message's buttons — a
+ * row of them as a block, or one set inside a line — gave up their label and
+ * nothing else: the chat's own "no buttons" filter did not see them, the
+ * classifier was not told where they led, and a mention or a custom emoji
+ * written as a rich node reached neither list the signals read. Fourteen days
+ * of production: 46 deliveries of one lure whose call to action was such a
+ * button, every one recorded with no button at all.
+ *
+ * An address that sits on a block rather than in its text (an embed, a
+ * related article, whatever comes next) is a link with no visible words; it
+ * is collected by field name so that a block kind added later needs no code.
  */
+const buttonTarget = (type: unknown): string | null => {
+  if (type === null || typeof type !== 'object') return null
+  const url = (type as { url?: unknown }).url
+  return typeof url === 'string' && url.length > 0 ? url : null
+}
+
 const richMessageContent = (
   rich: tl.TypeRichMessage
-): { texts: string[]; urls: NormalizedMessage['urls']; attachments: MessageAttachmentInfo[] } => {
+): {
+  texts: string[]
+  urls: NormalizedMessage['urls']
+  attachments: MessageAttachmentInfo[]
+  inlineButtons: NormalizedMessage['inlineButtons']
+  mentions: string[]
+  customEmoji: NormalizedMessage['customEmoji']
+} => {
   const texts: string[] = []
   const urls: NormalizedMessage['urls'] = []
+  const inlineButtons: NormalizedMessage['inlineButtons'] = []
+  const mentions: string[] = []
+  const customEmoji: NormalizedMessage['customEmoji'] = []
+
+  const inner = (node: unknown): string => {
+    const text = (node as { text?: unknown }).text
+    return text !== null && typeof text === 'object' && '_' in (text as object)
+      ? plain(text as tl.TypeRichText)
+      : ''
+  }
 
   const plain = (node: tl.TypeRichText): string => {
     switch (node._) {
@@ -323,10 +359,29 @@ const richMessageContent = (
         return visible.includes(node.email) ? visible : `${visible} ${node.email}`
       }
       default: {
-        const inner = (node as { text?: unknown }).text
-        return inner !== null && typeof inner === 'object' && '_' in (inner as object)
-          ? plain(inner as tl.TypeRichText)
-          : ''
+        // By name rather than by `case`: the schema these nodes come from is
+        // newer than some builds of the types, and a node the types do not
+        // know yet must still be read.
+        const kind = (node as { _: string })._
+        if (kind === 'textButton') {
+          const label = inner(node)
+          inlineButtons.push({ text: label, url: buttonTarget((node as { type?: unknown }).type) })
+          return label
+        }
+        if (kind === 'textMention') {
+          const label = inner(node)
+          const name = label.trim().replace(/^@/, '')
+          if (name.length > 0) mentions.push(name)
+          return label
+        }
+        if (kind === 'textCustomEmoji') {
+          const alt = (node as { alt?: unknown }).alt
+          const id = (node as { documentId?: unknown }).documentId
+          if (typeof alt !== 'string') return ''
+          customEmoji.push({ id: String(id ?? ''), alt })
+          return alt
+        }
+        return inner(node)
       }
     }
   }
@@ -343,8 +398,21 @@ const richMessageContent = (
       if (t.length > 0) texts.push(t)
       return
     }
-    for (const value of Object.values(v)) {
-      if (typeof value === 'object' && value !== null) walk(value)
+    const kind = (v as { _?: unknown })._
+    if (kind === 'pageButton') {
+      // The label is words like any other and stays in the text; the button
+      // itself is recorded once, here, and its `type` is not walked again.
+      const label = inner(v).trim()
+      if (label.length > 0) texts.push(label)
+      inlineButtons.push({ text: label, url: buttonTarget((v as { type?: unknown }).type) })
+      return
+    }
+    for (const [key, value] of Object.entries(v)) {
+      if (key === 'url' && typeof value === 'string' && value.length > 0) {
+        urls.push({ visible: '', target: value, hidden: true })
+      } else if (typeof value === 'object' && value !== null) {
+        walk(value)
+      }
     }
   }
   walk(rich.blocks)
@@ -361,7 +429,7 @@ const richMessageContent = (
     attachments.push({ kind, fileUniqueId: null })
   }
 
-  return { texts, urls, attachments }
+  return { texts, urls, attachments, inlineButtons, mentions, customEmoji }
 }
 
 // ── content ───────────────────────────────────────────────────────────
@@ -395,8 +463,8 @@ const extractContent = (msg: Message): MessageContent => {
 
   // ── urls / mentions / custom emoji from entities ───────────────────
   const urls: NormalizedMessage['urls'] = rich === null ? [] : [...rich.urls]
-  const mentions: string[] = []
-  const customEmoji: NormalizedMessage['customEmoji'] = []
+  const mentions: string[] = rich === null ? [] : [...rich.mentions]
+  const customEmoji: NormalizedMessage['customEmoji'] = rich === null ? [] : [...rich.customEmoji]
 
   for (const entity of msg.entities) {
     if (entity.kind === 'url') {
@@ -429,7 +497,7 @@ const extractContent = (msg: Message): MessageContent => {
   }
 
   // ── inline buttons ─────────────────────────────────────────────────
-  const inlineButtons: NormalizedMessage['inlineButtons'] = []
+  const inlineButtons: NormalizedMessage['inlineButtons'] = rich === null ? [] : [...rich.inlineButtons]
   const markup = msg.markup
   if (markup && 'type' in markup && markup.type === 'inline') {
     for (const row of markup.buttons) {
@@ -563,7 +631,8 @@ export const normalizeMessage = (msg: Message, ctx: NormalizeContext = {}): Norm
           authorId: repliedSender instanceof User ? repliedSender.id : null,
           isSelf: repliedSender instanceof User && repliedSender.id === msg.sender.id,
           ageSeconds: raw && replied.raw._ === 'message' ? raw.date - replied.raw.date : null,
-          textPreview: preview(replied.text ?? '')
+          textPreview: preview(replied.text ?? ''),
+          messageId: replied.id
         }
       }
     }

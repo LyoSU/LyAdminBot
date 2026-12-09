@@ -2152,6 +2152,13 @@ export class MongoStore {
      */
     media?: MediaCategory | null
     openedBy: number
+    /**
+     * Who summoned the guest bot that delivered the message, and with which
+     * message — see `summonOf`. Stored because both uses come later than the
+     * verdict: the summoner is refused a ballot, and the summon is removed
+     * when the question closes as spam.
+     */
+    summon?: { userId: number; messageId: number | null } | null
   }): Promise<boolean> {
     const now = Date.now()
     try {
@@ -2167,6 +2174,9 @@ export class MongoStore {
         learnText: truncate(params.learnText ?? params.textPreview, MongoStore.MAX_LEARN_TEXT),
         media: params.media ?? null,
         openedBy: params.openedBy,
+        ...(params.summon
+          ? { summonUserId: params.summon.userId, summonMessageId: params.summon.messageId }
+          : {}),
         promptMessageId: null,
         ballots: [],
         status: 'open',
@@ -2546,6 +2556,8 @@ export class MongoStore {
     messageId: number
     targetUserId: number
     promptMessageId: number | null
+    /** The message that summoned the guest bot, when the question was about its delivery. */
+    summonMessageId: number | null
     /**
      * What the question had collected when its time ran out. Carried out of the
      * store because expiry is the one outcome with nothing to show for itself:
@@ -2584,9 +2596,11 @@ export class MongoStore {
       )
       if (!doc) continue
       const prompt = doc['promptMessageId']
+      const summonMessage = doc['summonMessageId']
       claimed.push({
         chatId,
         messageId,
+        summonMessageId: typeof summonMessage === 'number' && summonMessage > 0 ? summonMessage : null,
         targetUserId: Number(doc['targetUserId'] ?? 0),
         promptMessageId: typeof prompt === 'number' ? prompt : null,
         ballots: (doc['ballots'] ?? []) as VoteBallot[],

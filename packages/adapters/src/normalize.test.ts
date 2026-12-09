@@ -146,7 +146,7 @@ describe('normalizeMessage — forwards & replies', () => {
     )
     const msg = makeMessage({ replyTo: { _: 'messageReplyHeader', replyToMsgId: 5 }, message: 'відповідь' })
     const n = normalizeMessage(msg, { repliedMessage: replied })
-    expect(n.replyTo).toEqual({ authorId: 99, isSelf: false, ageSeconds: 100, textPreview: 'оригінал' })
+    expect(n.replyTo).toEqual({ authorId: 99, isSelf: false, ageSeconds: 100, textPreview: 'оригінал', messageId: 5 })
   })
 
   it('detects replies to self', () => {
@@ -277,6 +277,101 @@ describe('normalizeMessage — media', () => {
     expect(n.text).toContain('скрін виплати')
     expect(n.urls).toContainEqual({ visible: 'сюди', target: 'https://t.me/+abcdef', hidden: true })
     expect(n.attachments.map((a) => a.kind)).toEqual(['photo', 'video'])
+  })
+
+  // 2026-12-09: fourteen days of production held 46 deliveries of one lure
+  // whose call to action was a rich-message button; none was recorded as one.
+  it('records the buttons of a rich message, a row of them or one inside a line', () => {
+    const msg = makeMessage({
+      message: '',
+      richMessage: {
+        _: 'richMessage',
+        blocks: [
+          {
+            _: 'pageBlockList',
+            items: [{ _: 'pageListItemText', checkbox: true, checked: true, text: { _: 'textPlain', text: 'перший крок' } }]
+          },
+          {
+            _: 'pageBlockButtonRow',
+            buttons: [
+              { _: 'pageButton', text: { _: 'textPlain', text: 'Відкрити' }, type: { _: 'inlineButtonTypeUrl', url: 'https://t.me/+abcdef' } },
+              { _: 'pageButton', text: { _: 'textPlain', text: 'Застосунок' }, type: { _: 'inlineButtonTypeWebView', url: 'https://example.com/app' } },
+              { _: 'pageButton', text: { _: 'textPlain', text: 'Далі' }, type: { _: 'inlineButtonTypeCallback', data: new Uint8Array() } }
+            ]
+          },
+          {
+            _: 'pageBlockParagraph',
+            text: {
+              _: 'textConcat',
+              texts: [
+                { _: 'textPlain', text: 'або ' },
+                { _: 'textButton', text: { _: 'textPlain', text: 'тут' }, type: { _: 'inlineButtonTypeUrl', url: 'https://example.com/x' } }
+              ]
+            }
+          }
+        ],
+        photos: [], documents: []
+      }
+    } as unknown as Partial<tl.RawMessage>)
+    const n = normalizeMessage(msg)
+    expect(n.inlineButtons).toEqual([
+      { text: 'Відкрити', url: 'https://t.me/+abcdef' },
+      { text: 'Застосунок', url: 'https://example.com/app' },
+      { text: 'Далі', url: null },
+      { text: 'тут', url: 'https://example.com/x' }
+    ])
+    // The labels are still words a reader sees.
+    expect(n.text).toContain('перший крок')
+    expect(n.text).toContain('Відкрити')
+    expect(n.text).toContain('або тут')
+    // A button is a button, not a second link in the text.
+    expect(n.urls).toEqual([])
+  })
+
+  it('records the mentions and custom emoji a rich message writes as nodes', () => {
+    const msg = makeMessage({
+      message: '',
+      richMessage: {
+        _: 'richMessage',
+        blocks: [{
+          _: 'pageBlockParagraph',
+          text: {
+            _: 'textConcat',
+            texts: [
+              { _: 'textPlain', text: 'пиши ' },
+              { _: 'textMention', text: { _: 'textPlain', text: '@some_helper_bot' } },
+              { _: 'textPlain', text: ' ' },
+              { _: 'textCustomEmoji', documentId: long(77), alt: '7' }
+            ]
+          }
+        }],
+        photos: [], documents: []
+      }
+    } as unknown as Partial<tl.RawMessage>)
+    const n = normalizeMessage(msg)
+    expect(n.mentions).toEqual(['some_helper_bot'])
+    expect(n.customEmoji).toEqual([{ id: '77', alt: '7' }])
+    expect(n.text).toBe('пиши @some_helper_bot 7')
+  })
+
+  it('records an address a block carries outside its text', () => {
+    const msg = makeMessage({
+      message: '',
+      richMessage: {
+        _: 'richMessage',
+        blocks: [
+          { _: 'pageBlockEmbed', url: 'https://example.com/embed', caption: { _: 'pageCaption', text: { _: 'textEmpty' }, credit: { _: 'textEmpty' } } },
+          { _: 'pageBlockFromTheFuture', card: { url: 'https://example.com/later', label: { _: 'textPlain', text: 'дивись' } } }
+        ],
+        photos: [], documents: []
+      }
+    } as unknown as Partial<tl.RawMessage>)
+    const n = normalizeMessage(msg)
+    expect(n.urls).toEqual([
+      { visible: '', target: 'https://example.com/embed', hidden: true },
+      { visible: '', target: 'https://example.com/later', hidden: true }
+    ])
+    expect(n.text).toBe('дивись')
   })
 
   it('a block kind it has never seen still yields its words', () => {

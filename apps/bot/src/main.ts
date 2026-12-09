@@ -28,6 +28,7 @@ import {
   PROFILE_RECHECK_DELAYS_MS, PROFILE_RECHECK_MAX_PENDING, metronomeShape, trailingMetronome, joinRequestVerdict,
   type AccountAction, type CaptchaBlocker,
   type BotStats, type ChannelPreview, type ChatStats, type EditBaseline, type EvaluationInput, type ForwardOrigin,
+  summonOf, isVoteParty,
   type MediaCategory, type PipelinePorts, type Signal, type UserSnapshot, type Verdict, type VoteBallot
 } from '@lyadmin/core'
 import {
@@ -1372,7 +1373,9 @@ const isChatAdmin = async (chatId: number, userId: number): Promise<boolean> =>
  * single room never reaches the two that take the vote away.
  */
 const voterStandingFor = async (
-  chatId: number, userId: number, targetUserId: number
+  chatId: number, userId: number, targetUserId: number,
+  // Who summoned the guest bot the question is about — a party, see `summonOf`.
+  summonUserId: number | null = null
 ): Promise<VoterStanding> => {
   const [facts, doc, stats] = await Promise.all([
     chatMemberFacts(chatId, userId),
@@ -1383,7 +1386,7 @@ const voterStandingFor = async (
   const firstSeenUnix = history?.firstSeenUnix ?? null
   return {
     isAdmin: facts.isAdmin,
-    isTarget: userId === targetUserId,
+    isTarget: isVoteParty(userId, { targetUserId, summonUserId }),
     messagesInChat: stats.standingInChat,
     messagesGlobal: history?.messagesGlobal ?? 0,
     localAgeDays: firstSeenUnix === null ? null : (Date.now() / 1000 - firstSeenUnix) / 86400,
@@ -1695,6 +1698,7 @@ const expireStaleVotes = async (): Promise<void> => {
         chatId: vote.chatId, userId: vote.targetUserId, messageId: vote.messageId,
         spam: tally.spam, deleted: error === null, ...(error === null ? {} : { deleteError: error })
       })
+      if (error === null) await removeSummon(vote.chatId, vote.summonMessageId, 'vote_expired_unopposed', vote.messageId)
       await store.noteExpiredOutcome(vote.chatId, vote.messageId, 'delete', error)
         .catch(() => { /* the log line above is the fallback record */ })
     }
@@ -2042,10 +2046,32 @@ const sweepRepeats = async (
   return applied ? ids.length : 0
 }
 
+/**
+ * Remove the message that summoned a guest bot, once the bot's delivery has
+ * actually gone — see `summonOf` for why the two travel together.
+ *
+ * Called only after a delete that succeeded, by every path that performs one:
+ * the verdict, a ballot closed as spam, and a ballot that ran out unopposed.
+ * The summoner is not touched. Whether the account was lent, sold or taken is
+ * not something a removed advert settles; what it wrote here that caused the
+ * removal is.
+ */
+const removeSummon = async (
+  chatId: number, summonMessageId: number | null, why: string, deliveryMessageId: number
+): Promise<boolean> => {
+  if (summonMessageId === null || summonMessageId <= 0) return false
+  const applied = await gateway.tg.deleteMessagesById(chatId, [summonMessageId])
+    .then(() => true).catch(() => false)
+  log.info('summon_purge', { chatId, messageId: summonMessageId, delivery: deliveryMessageId, applied, why })
+  return applied
+}
+
 const enforceVoteSpam = async (vote: {
   chatId: number
   messageId: number
   targetUserId: number
+  /** The message that summoned the guest bot whose delivery this question was about. */
+  summonMessageId?: number | null
   /**
    * The author's display name as stored with the vote — the member-search
    * fallback in `warmPeer` when the message is already gone.
@@ -2098,6 +2124,7 @@ firstRuling = true): Promise<VoteEnforcement> => {
   })
   const deleted = await gateway.moderationActions.deleteMessage(vote.chatId, vote.messageId)
     .then(() => true).catch((err: unknown) => { failure.deleted = telegramErrorName(err); return false })
+  if (deleted) await removeSummon(vote.chatId, vote.summonMessageId ?? null, learnSource, vote.messageId)
   const muted = await gateway.moderationActions.mute(vote.chatId, vote.targetUserId, MUTE_AFTER_VOTE_SECONDS)
     .then((wrote) => {
       // The count this change is read by: how many ballots close over an account already banned.
@@ -4128,8 +4155,10 @@ const handleReport = async (message: Message, chat: Chat, reporter: Reporter, ar
   // Through the normalizer rather than reading `replied.media` here: it is the
   // one place that knows every TL constructor, and a ballot that misnames what
   // it is asking about is the thing this is meant to stop.
-  const media = mediaCategoryOf(normalizeMessage(replied).attachments)
+  const repliedNormalized = normalizeMessage(replied)
+  const media = mediaCategoryOf(repliedNormalized.attachments)
   await store.openVote({
+    summon: summonOf(repliedNormalized),
     chatId: chat.id,
     messageId: replied.id,
     targetUserId: target.id,
@@ -7794,6 +7823,13 @@ const handleMessage = async ({ message, isEdit, albumSiblings }: IncomingMessage
     })
   }
 
+  // The summon goes with the delivery — see `summonOf`. `deleted`, as above:
+  // the question is whether the bot's message went.
+  const summon = summonOf(normalized)
+  if (result.deleted === true && isEnforcementAction(verdict.action) && summon !== null && summon.messageId !== null) {
+    verdict.meta['summonRemoved'] = await removeSummon(chat.id, summon.messageId, `enforced:${verdict.action}`, message.id)
+  }
+
   /**
    * Same rule as the arrival purge below: once the PERSON has gone, everything
    * addressed to them is wrong. `applied`, not `deleted` — the question is
@@ -8342,7 +8378,8 @@ const handleMessage = async ({ message, isEdit, albumSiblings }: IncomingMessage
     const opened = await store.openVote({
       chatId: chat.id, messageId: message.id, targetUserId: sender.id,
       targetLabel: sender.displayName, textPreview: normalized.text,
-      media: mediaCategoryOf(normalized.attachments), openedBy: selfId
+      media: mediaCategoryOf(normalized.attachments), openedBy: selfId,
+      summon: summonOf(normalized)
     }).catch(() => false)
     if (opened) {
       log.info('vote_opened', { chatId: chat.id, userId: sender.id, messageId: message.id, ...logContext, pSpam: Math.round(verdict.pSpam * 100) / 100, reason: verdict.reasonCode })
@@ -9044,7 +9081,8 @@ const wireCallbacks = (): void => {
         return
       }
       const standing = await voterStandingFor(
-        chatId, query.user.id, Number(existing['targetUserId'] ?? 0))
+        chatId, query.user.id, Number(existing['targetUserId'] ?? 0),
+        Number(existing['summonUserId'] ?? 0) || null)
       const refusal = ballotRefusal(locale, standing)
       if (refusal !== null) {
         /**
@@ -9178,6 +9216,7 @@ const wireCallbacks = (): void => {
           targetUserId: Number(vote['targetUserId'] ?? 0),
           targetLabel: typeof vote['targetLabel'] === 'string' ? vote['targetLabel'] : null,
           learnText: String(vote['learnText'] ?? vote['textPreview'] ?? ''),
+          summonMessageId: Number(vote['summonMessageId'] ?? 0) || null,
           tally: { spam: tally.spam, ham: tally.ham }
         }, 'community_vote')
       } else {
@@ -9280,7 +9319,10 @@ const wireCallbacks = (): void => {
         await query.answer({})
         return
       }
-      if (query.user.id === Number(vote['targetUserId'] ?? 0)) {
+      if (isVoteParty(query.user.id, {
+        targetUserId: Number(vote['targetUserId'] ?? 0),
+        summonUserId: Number(vote['summonUserId'] ?? 0) || null
+      })) {
         await query.answer({ text: locale.vote.voters.notForTarget, alert: true })
         return
       }

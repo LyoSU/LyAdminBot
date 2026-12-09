@@ -723,6 +723,22 @@ export const buildSystemPrompt = (fence: string): string => {
     'SOME OTHER channel; it never describes a member replying to the post their',
     'chat is attached to.',
     '',
+    // Added 2026-12-09. A reason that names how a message ARRIVED was being
+    // given to messages whose point was to take something from the reader, and
+    // the code decides what happens next: an advert may wait for the chat's
+    // answer, a theft may not. Fourteen days of production: one lure posing as
+    // the chat's own announcement, 46 deliveries, 44 labelled by the delivery
+    // and one by the harm; the nine that were replies waited for a ballot.
+    'The reason code names what the message DOES to the reader, never how it',
+    'arrived. A message that poses as the chat itself, its admins, Telegram or',
+    'any service the reader trusts in order to move them somewhere or have them',
+    'start, log in, verify, confirm or pay — an announced move of the chat, a',
+    'check that must be passed, a warning that access will be lost — is',
+    '"phishing", whoever or whatever delivered it. Members do not announce on',
+    'the chat\'s behalf through a bot nobody added. "guest_bot_promo" is only for',
+    'an ADVERT whose delivery by a summoned bot is reported in MESSAGE FACTS;',
+    'a summoned assistant answering the person who called it is conversation.',
+    '',
     'What the SENDER\'s bio, business profile or own channel advertises describes',
     'the ACCOUNT, not the message under review. A promotional profile is a reason',
     'to read the message closely — it is never by itself a reason to call the',

@@ -299,7 +299,12 @@ export interface NormalizedMessage {
   inlineButtons: InlineButtonInfo[]
   /** sourceId: numeric origin id when Telegram exposes it (hidden users have none). */
   forward: { kind: 'user' | 'hidden_user' | 'channel' | 'chat'; title: string | null; sourceId?: number | null } | null
-  replyTo: { authorId: number | null; isSelf: boolean; ageSeconds: number | null; textPreview: string | null } | null
+  /**
+   * `messageId` is the id of the message answered. Optional because nothing
+   * that judges a message reads it; it exists so that what summoned a guest
+   * bot can be found again when the bot's delivery is removed (`summonOf`).
+   */
+  replyTo: { authorId: number | null; isSelf: boolean; ageSeconds: number | null; textPreview: string | null; messageId?: number | null } | null
   /** Comment under a channel post (discussion group). */
   channelComment: { channelTitle: string | null; postPreview: string | null } | null
   /**
