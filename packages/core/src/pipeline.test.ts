@@ -5117,14 +5117,91 @@ describe('evaluateMessage — the guest-bot caller is on the record', () => {
     expect(without.meta).not.toHaveProperty('buttonKinds')
   })
 
-  it('is on the row of a deterministic exit too', async () => {
-    const v = await evaluateMessage(makeInput({
-      msg: { guestBot: { botId: 777, botUsername: null, callerId: 4242 } },
-      user: { messagesInChat: 500, messagesGlobal: 900 }
-    }), {})
-    expect(v.reasonCode).toBe('established_regular')
-    expect(v.meta['guestCallerId']).toBe(4242)
-    expect(v.meta).not.toHaveProperty('mentionedBots')
+  // 14 days to 2026-12-09: 87 deliveries by 7 bots left on the bot's own
+  // standing, unread. What a guest bot posts is its summoner's doing.
+  describe('a guest bot\'s standing is not its delivery\'s', () => {
+    const guest = { guestBot: { botId: 777, botUsername: null, callerId: 4242 } }
+    const regular = { messagesInChat: 500, messagesGlobal: 900 }
+    const asked = () => {
+      const calls: unknown[] = []
+      return {
+        calls,
+        ports: { llm: { classify: async (i: unknown) => { calls.push(i); return { pSpam: 0.05, reasonCode: 'legit_conversation', evidence: null, cached: false } } } }
+      }
+    }
+
+    it('a much-summoned bot is read like any other, and the row still names the summoner', async () => {
+      const a = asked()
+      const v = await evaluateMessage(makeInput({ msg: guest, user: regular }), a.ports as never)
+      expect(v.reasonCode).not.toBe('established_regular')
+      expect(a.calls).toHaveLength(1)
+      expect(v.action).toBe('none')
+      expect(v.meta['guestCallerId']).toBe(4242)
+    })
+
+    it('the same account speaking for itself keeps the regular\'s exit', async () => {
+      const a = asked()
+      const v = await evaluateMessage(makeInput({ user: regular }), a.ports as never)
+      expect(v.reasonCode).toBe('established_regular')
+      expect(a.calls).toHaveLength(0)
+    })
+
+    // Replay 2026-12-09: 12 of 69 such deliveries were called spam, all of them
+    // the bot talking about itself. Read and written down; not acted on yet.
+    const says = (reasonCode: string, pSpam: number) =>
+      ({ llm: { classify: async () => ({ pSpam, reasonCode, evidence: null, cached: false }) } })
+
+    it('what the classifier would have done to such a bot is recorded, and the message stays', async () => {
+      await fc.assert(fc.asyncProperty(
+        fc.constantFrom('phishing', 'guest_bot_promo', 'job_scam', 'other_spam', 'channel_promo'),
+        fc.double({ min: 0.5, max: 0.999, noNaN: true }),
+        fc.boolean(),
+        async (reasonCode, pSpam, isReply) => {
+          const v = await evaluateMessage(makeInput({
+            msg: { ...guest, ...(isReply ? { replyTo: { authorId: 4242, isSelf: false, ageSeconds: 3, textPreview: 'q' } } : {}) },
+            user: regular
+          }), says(reasonCode, pSpam) as never)
+          expect(isEnforcementAction(v.action)).toBe(false)
+          if (v.meta['heldBotStanding'] !== undefined) {
+            expect(v.action).toBe('observe')
+            expect(v.needsVote).toBe(false)
+            expect(v.meta['cappedFrom']).toBeDefined()
+          }
+        }), { numRuns: 60 })
+      const sure = await evaluateMessage(makeInput({ msg: guest, user: regular }), says('phishing', 0.97) as never)
+      expect(sure.meta['heldBotStanding']).toBe('phishing')
+    })
+
+    it('a guest bot with no standing is not held', async () => {
+      const v = await evaluateMessage(makeInput({ msg: guest, user: newcomer }), says('phishing', 0.97) as never)
+      expect(v.meta['heldBotStanding']).toBeUndefined()
+      expect(isEnforcementAction(v.action)).toBe(true)
+    })
+
+    it('trust the account earned is not counted, whatever it is; an admin\'s own word is', async () => {
+      await fc.assert(fc.asyncProperty(
+        fc.record({ verified: fc.boolean(), trusted: fc.boolean(), inChat: fc.integer({ min: 0, max: 5000 }) }),
+        async ({ verified, trusted, inChat }) => {
+          const a = asked()
+          const v = await evaluateMessage(makeInput({
+            msg: guest,
+            user: {
+              messagesInChat: inChat, messagesGlobal: inChat,
+              reputationStatus: trusted ? 'trusted' : 'neutral',
+              flags: { verified }
+            } as never
+          }), a.ports as never)
+          const names = v.signals.map((s) => s.name)
+          expect(names).not.toContain('verified_account')
+          expect(names).not.toContain('trusted_reputation')
+          expect(names).not.toContain('established_user')
+          expect(a.calls).toHaveLength(1)
+        }), { numRuns: 40 })
+      const vouched = await evaluateMessage(makeInput({
+        msg: guest, user: regular, policy: { trustedUserIds: [makeInput({}).user.id] }
+      }), asked().ports as never)
+      expect(vouched.signals.map((s) => s.name)).toContain('trusted_reputation')
+    })
   })
 
   it('omits an unknown caller and caps the bot list at five', async () => {

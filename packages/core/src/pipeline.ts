@@ -576,6 +576,31 @@ const evaluateCapped = async (
   if (buttonKinds.length > 0) meta['buttonKinds'] = buttonKinds.join(',')
 
   const guestBot = input.message.guestBot
+  /**
+   * A guest bot's standing is not its delivery's.
+   *
+   * Standing is counted on the sender, and the sender of a delivery is the
+   * bot: a much-summoned assistant becomes a regular, and its deliveries then
+   * left before anything read them. What a guest bot posts is steered by
+   * whoever summons it and can be rewritten afterwards, so the account's
+   * history says nothing about this message. 14 days to 2026-12-09: 231 rows,
+   * 87 messages, 7 bots in 4 chats left on the bot's standing alone; 2 of
+   * those bots were punished in other chats in the same fortnight, and 5 of
+   * the rows carried a link an edit had put in. A lure through such a bot was
+   * not observed; the door was measured, not a break-in.
+   *
+   * So a delivery is always read: no regular's exit, none of the trust the
+   * account earned, no clearance carried over from the bot's last message.
+   * About 17 rows a day, edits of a streamed answer included.
+   */
+  const guestDelivery = guestBot !== null
+  let botStanding: boolean | null = null
+  const guestBotHadStanding = (): boolean => {
+    if (!guestDelivery) return false
+    botStanding ??= isEstablishedRegular(input) ||
+      extractUserSignals(input.user).some((s) => isTrustSignal(s.name))
+    return botStanding
+  }
   if (guestBot !== null) {
     meta['guestBotId'] = guestBot.botId
     if (guestBot.callerId !== null) meta['guestCallerId'] = guestBot.callerId
@@ -647,11 +672,32 @@ const evaluateCapped = async (
     const decided = decision ?? policyFor(draft.pSpam, signals)
     const askFirst = decided.action === 'kick' && decided.needsVote &&
       ASK_BEFORE_KICK_REASON_CODES.has(draft.reasonCode)
-    const policyDecision: PolicyDecision = askFirst ? { ...decided, action: 'delete' } : decided
+    const asked: PolicyDecision = askFirst ? { ...decided, action: 'delete' } : decided
     if (askFirst) {
       meta['cappedFrom'] = 'kick'
       meta['cappedAskFirst'] = draft.reasonCode
     }
+    /**
+     * A delivery by a bot that had earned standing is read, and for now only
+     * read: what would have been done is written down and the message stays.
+     *
+     * Replay 2026-12-09 of the 69 such deliveries with text (classifier on the
+     * stored preview): 12 called spam, every one the bot speaking about itself
+     * — its quota, its subscription, a request to be started or added — and 3
+     * of them named phishing at 0.85 and over. Acting on that would remove
+     * assistants the same members summon daily, and their questions with them.
+     * Not held when the message itself would license removing anybody, the bar
+     * the regular's exit already stood down for.
+     */
+    const heldOnBotStanding = guestBotHadStanding() && isEnforcementAction(asked.action) &&
+      !mayRemoveSender(signals)
+    if (heldOnBotStanding) {
+      if (meta['cappedFrom'] === undefined) meta['cappedFrom'] = asked.action
+      meta['heldBotStanding'] = draft.reasonCode
+    }
+    const policyDecision: PolicyDecision = heldOnBotStanding
+      ? { action: 'observe', needsVote: false, banDurationSeconds: null }
+      : asked
     meta['portErrors'] = portErrors
     if (portMs.length > 0) meta['portMs'] = portMs.join(',')
     /**
@@ -1434,7 +1480,9 @@ const evaluateCapped = async (
   // asked of the message alone. It leaves the exempt's purpose intact — a
   // regular's link must not be deleted on a signature or vector MATCH — while
   // declining to wave through structural evasion that has no innocent reading.
-  if (isEstablishedRegular(input) && !mayRemoveSender(messageSignals)) {
+  //
+  // And except for a guest bot's delivery — see `guestDelivery` below.
+  if (!guestDelivery && isEstablishedRegular(input) && !mayRemoveSender(messageSignals)) {
     meta['established_regular'] = true
     meta['messagesInChat'] = input.user.messagesInChat ?? 'unknown'
     meta['messagesGlobal'] = input.user.messagesGlobal ?? 'unknown'
@@ -1445,7 +1493,10 @@ const evaluateCapped = async (
 
   const signals: Signal[] = [
     ...messageSignals,
-    ...extractUserSignals(input.user),
+    // What the bot's account earned is not said of this delivery. An admin's
+    // own word for it (the chat's trusted list, just below) still is.
+    ...extractUserSignals(input.user)
+      .filter((s) => !guestDelivery || !isTrustSignal(s.name)),
     ...extractBioSignals(input.enrichment.bio, input.enrichment.businessTexts),
     ...extractLinkedChannelSignals(input.enrichment.linkedChannels)
   ]
@@ -2568,6 +2619,7 @@ const evaluateCapped = async (
 
   const needsLlm = inGreyZone ||
     silencedByStanding ||
+    guestDelivery ||
     (scorePSpam > LLM_GREY_HIGH && (!decisive || unearnedEnforcement)) ||
     // A low score on an alien script is not a finding, it is an absence of
     // findings: signatures, vectors, custom rules and moderation were all
@@ -2592,7 +2644,7 @@ const evaluateCapped = async (
    * why no call was made rather than pretending one was.
    */
   const clearedAgo = input.enrichment.llmClearedAgoMs ?? null
-  const nothingNewToRead = inGreyZone && !silencedByStanding && !decisive &&
+  const nothingNewToRead = inGreyZone && !silencedByStanding && !decisive && !guestDelivery &&
     foreignScript === null && !unreadPicture &&
     !somethingNewToRead(signals) &&
     clearedAgo !== null && clearedAgo >= 0 && clearedAgo <= LLM_CLEARANCE_TTL_MS
