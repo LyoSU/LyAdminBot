@@ -6,7 +6,7 @@
   "dependencies": {
     "@lyadmin/core": "workspace:*",
     "@lyadmin/data": "workspace:*",
-    "mongodb": "^7.6.0"
+    "mongodb": "^7.10.0"
   },
   "scripts": {
     "replay": "tsx src/replay.ts",
