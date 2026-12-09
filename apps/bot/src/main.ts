@@ -4099,7 +4099,14 @@ const handleReport = async (message: Message, chat: Chat, reporter: Reporter, ar
     return
   }
   const target = about.user
-  if (target.isBot || target.id === selfId || target.id === reporter.id) {
+  /**
+   * A bot the admins added is theirs to answer for, and a report about it is
+   * dropped. A guest bot is nobody's: it was summoned by a mention and is not
+   * a member, so until 2026-12-09 the one kind of message a chat could not
+   * raise the alarm about was a delivery by a bot nobody had let in.
+   */
+  const aboutMemberBot = target.isBot && normalizeMessage(replied).guestBot === null
+  if (aboutMemberBot || target.id === selfId || target.id === reporter.id) {
     await dropCommand()
     return
   }

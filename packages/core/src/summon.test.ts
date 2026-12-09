@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
-import { isVoteParty, summonOf } from './summon.js'
+import { isVoteParty, summonOf, SUMMON_MAX_AGE_SECONDS } from './summon.js'
 
-const reply = (authorId: number | null, messageId?: number | null) => ({
-  authorId, isSelf: false, ageSeconds: 3, textPreview: null, ...(messageId === undefined ? {} : { messageId })
+const reply = (authorId: number | null, messageId?: number | null, ageSeconds: number | null = 3) => ({
+  authorId, isSelf: false, ageSeconds, textPreview: null, ...(messageId === undefined ? {} : { messageId })
 })
 const guest = (callerId: number | null, botId = 900) => ({ botId, botUsername: null, callerId })
 
@@ -34,6 +34,14 @@ describe('summonOf', () => {
   it('names no message when the reply target carries no usable id', () => {
     for (const id of [undefined, null, 0, -4, Number.NaN]) {
       expect(summonOf({ guestBot: guest(5), replyTo: reply(5, id) })).toEqual({ userId: 5, messageId: null })
+    }
+  })
+
+  // A bot chooses what it replies to; only an immediate answer is the summon.
+  it('does not take an old message of the summoner for the summon', () => {
+    expect(summonOf({ guestBot: guest(5), replyTo: reply(5, 10, SUMMON_MAX_AGE_SECONDS) })).toEqual({ userId: 5, messageId: 10 })
+    for (const age of [SUMMON_MAX_AGE_SECONDS + 1, 86_400, -1, null]) {
+      expect(summonOf({ guestBot: guest(5), replyTo: reply(5, 10, age) })).toEqual({ userId: 5, messageId: null })
     }
   })
 

@@ -15,11 +15,21 @@
  *    knew, so nothing had judged it.
  *
  * `messageId` is given only when the delivery answers a message the summoner
- * wrote. That is how the summon is recognised without reading its text: the
- * bot replies to whoever called it. A delivery that answers somebody else, or
- * nothing we could fetch, names the summoner and no message.
+ * wrote a moment ago. That is how the summon is recognised without reading its
+ * text: the bot replies to whoever called it, at once. A delivery that answers
+ * somebody else, an old message, or nothing we could fetch, names the summoner
+ * and no message — a bot that picks what it replies to must not be able to
+ * point a removal at something its summoner said last week.
  */
 import type { NormalizedMessage } from './types.js'
+
+/**
+ * How long after a message a guest bot's reply to it still reads as the answer
+ * to a summon. The deliveries measured (14 days to 2026-12-09) followed their
+ * summon within seconds; a bot that takes longer than this to answer leaves
+ * the summon standing, which is the safe direction.
+ */
+export const SUMMON_MAX_AGE_SECONDS = 300
 
 export interface Summon {
   userId: number
@@ -32,7 +42,9 @@ export const summonOf = (msg: Pick<NormalizedMessage, 'guestBot' | 'replyTo'>): 
   // The bot naming itself as its own caller is not a second party.
   if (callerId === msg.guestBot?.botId) return null
   const reply = msg.replyTo
-  const answersSummoner = reply !== null && reply.authorId === callerId
+  const age = reply?.ageSeconds ?? null
+  const answersSummoner = reply !== null && reply.authorId === callerId &&
+    age !== null && age >= 0 && age <= SUMMON_MAX_AGE_SECONDS
   const messageId = answersSummoner && typeof reply.messageId === 'number' && reply.messageId > 0
     ? reply.messageId
     : null

@@ -14,6 +14,7 @@
  * is counted in meta.portErrors. A needed-but-unavailable LLM can only make
  * the outcome MORE cautious (observe), never clean.
  */
+import { classifyUrl } from './signals/urls.js'
 import type { EvaluationInput, Signal, Verdict, VerdictAction, DecidedBy } from './types.js'
 import type { BurstEntry, LlmVerdict, MessageObservations, PipelinePorts } from './ports.js'
 import { extractMessageSignals } from './signals/message.js'
@@ -563,6 +564,17 @@ const evaluateCapped = async (
    * stage reads these keys. Stamped here, before any exit, so deterministic
    * verdicts carry them too.
    */
+  /**
+   * Where the buttons lead, by the same kinds links in the text are read by.
+   * Data only: no stage reads it. A button's destination reaches the chat's
+   * filters and the classifier's facts but raises none of the link signals,
+   * and until 2026-12-09 a rich message's buttons were not recorded at all, so
+   * whether a button should count as a link has no rows to be decided on.
+   */
+  const buttonKinds = [...new Set(input.message.inlineButtons
+    .flatMap((b) => (b.url === null ? [] : [classifyUrl(b.url).kind])))].sort()
+  if (buttonKinds.length > 0) meta['buttonKinds'] = buttonKinds.join(',')
+
   const guestBot = input.message.guestBot
   if (guestBot !== null) {
     meta['guestBotId'] = guestBot.botId

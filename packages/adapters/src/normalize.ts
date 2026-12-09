@@ -116,7 +116,8 @@ const urlKeyOf = (target: string): string =>
     .slice(0, 12)
 
 export const editBaselineOf = (
-  msg: Pick<NormalizedMessage, 'urls' | 'mentions' | 'text' | 'attachments' | 'editDate'>
+  msg: Pick<NormalizedMessage, 'urls' | 'mentions' | 'text' | 'attachments' | 'editDate'> &
+    Partial<Pick<NormalizedMessage, 'inlineButtons'>>
 ): EditBaseline => {
   const keys = [...new Set(msg.urls.map((u) => urlKeyOf(u.target)))]
   // Sorted, NUL-joined: the key identifies WHAT the version says, not the
@@ -124,8 +125,19 @@ export const editBaselineOf = (
   const media = msg.attachments
     .map((a) => `${a.kind}:${a.fileUniqueId ?? ''}`)
     .sort()
+  // Where the buttons lead is content too: an edit that keeps every word and
+  // points a button somewhere else used to read as nothing having changed, and
+  // a version nothing changed in is not judged again. Appended only when a
+  // button carries a destination, so the key of every other message is the one
+  // already remembered for it.
+  const buttons = (msg.inlineButtons ?? [])
+    .flatMap((b) => (b.url === null ? [] : [urlKeyOf(b.url)]))
+    .sort()
   const contentKey = createHash('sha256')
-    .update([msg.text, [...keys].sort().join(','), media.join(',')].join('\0'))
+    .update([
+      msg.text, [...keys].sort().join(','), media.join(','),
+      ...(buttons.length > 0 ? [buttons.join(',')] : [])
+    ].join('\0'))
     .digest('hex')
     .slice(0, 12)
   return {

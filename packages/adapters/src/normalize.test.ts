@@ -374,6 +374,18 @@ describe('normalizeMessage — media', () => {
     expect(n.text).toBe('дивись')
   })
 
+  // An edit that changes only where a button leads keeps every word; the
+  // fingerprint that decides "nothing changed, do not judge again" must move.
+  it('an edit that repoints a button is a different version; a message without buttons keeps its key', () => {
+    const base = { urls: [], mentions: [], text: 'той самий текст', attachments: [], editDate: 0 }
+    const to = (url: string | null) => editBaselineOf({ ...base, inlineButtons: [{ text: 'Відкрити', url }] }).contentKey
+    expect(to('https://example.com/a')).not.toBe(to('https://example.com/b'))
+    expect(to('https://example.com/a')).toBe(to('https://EXAMPLE.com/a/'))
+    // No destination, no change to the key remembered before buttons counted.
+    expect(to(null)).toBe(editBaselineOf(base).contentKey)
+    expect(editBaselineOf({ ...base, inlineButtons: [] }).contentKey).toBe(editBaselineOf(base).contentKey)
+  })
+
   it('a block kind it has never seen still yields its words', () => {
     const msg = makeMessage({
       message: '',

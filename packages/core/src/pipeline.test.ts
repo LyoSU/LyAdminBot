@@ -5096,6 +5096,27 @@ describe('evaluateMessage — the guest-bot caller is on the record', () => {
     expect(v.meta['mentionedBots']).toBe('promobot,otherbot')
   })
 
+  // Data only (2026-12-09): where the buttons lead, by the kinds links are read by.
+  it('says where the buttons lead, and nothing when none leads anywhere', async () => {
+    const withButtons = await evaluateMessage(makeInput({
+      msg: {
+        inlineButtons: [
+          { text: 'a', url: 'https://t.me/+abcdefghij' },
+          { text: 'b', url: 'https://example.com/x' },
+          { text: 'c', url: 'https://example.com/y' },
+          { text: 'd', url: null }
+        ]
+      },
+      user: { messagesInChat: 500, messagesGlobal: 900 }
+    }), {})
+    expect(withButtons.meta['buttonKinds']).toBe('external,private_invite')
+    const without = await evaluateMessage(makeInput({
+      msg: { inlineButtons: [{ text: 'd', url: null }] },
+      user: { messagesInChat: 500, messagesGlobal: 900 }
+    }), {})
+    expect(without.meta).not.toHaveProperty('buttonKinds')
+  })
+
   it('is on the row of a deterministic exit too', async () => {
     const v = await evaluateMessage(makeInput({
       msg: { guestBot: { botId: 777, botUsername: null, callerId: 4242 } },
