@@ -315,8 +315,8 @@ export interface ChatRulingsPort {
 }
 
 /**
- * What this sender has already been asked about in this chat: how many of their
- * OTHER messages were capped from a kick to delete-and-ask inside
+ * What this sender has already been deleted for in this chat: how many of their
+ * OTHER messages were capped from a removal (kick, mute, ban) to a delete inside
  * `PERSISTENT_ASK_WINDOW_MS`. Zero when the chat answered "not spam" about the
  * sender in that time — an answer is what the cap waits for.
  */

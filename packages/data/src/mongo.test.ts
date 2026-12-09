@@ -2520,13 +2520,31 @@ describe('cappedAskDeletes', () => {
     expect(count).toBe(4)
     expect(seen).toContainEqual({
       field: 'messageId', chatId: -100, userId: 42, createdAt: { $gte: since }, action: 'delete',
-      'meta.cappedAskFirst': { $exists: true }, messageId: { $gt: 0, $ne: 15 }
+      'meta.cappedFrom': { $in: ['kick', 'mute', 'ban'] }, messageId: { $gt: 0, $ne: 15 }
     })
     expect(seen).toContainEqual({ chatId: -100, userId: 42, label: 'ham', labelledAt: { $gte: since } })
   })
 
   it('a "not spam" answer about the sender in the window zeroes the count', async () => {
     expect(await MongoStore.prototype.cappedAskDeletes.call(storeWith([11, 12, 13, 14, 16], 1), -100, 42, 15, since)).toBe(0)
+  })
+})
+
+describe('rulingsAbout', () => {
+  it('counts this chat\'s rulings on the account\'s other messages, by label, inside the window', async () => {
+    const since = new Date('2026-09-10T00:00:00Z')
+    const seen: Record<string, unknown>[] = []
+    const store = {
+      labels: {
+        countDocuments: async (filter: Record<string, unknown>) => {
+          seen.push(filter)
+          return filter['label'] === 'spam' ? 3 : 1
+        }
+      }
+    } as unknown as MongoStore
+    expect(await MongoStore.prototype.rulingsAbout.call(store, -100, 42, 15, since)).toEqual({ spam: 3, ham: 1 })
+    expect(seen).toContainEqual({ chatId: -100, userId: 42, label: 'spam', messageId: { $ne: 15 }, labelledAt: { $gte: since } })
+    expect(seen).toContainEqual({ chatId: -100, userId: 42, label: 'ham', messageId: { $ne: 15 }, labelledAt: { $gte: since } })
   })
 })
 

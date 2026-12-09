@@ -2641,10 +2641,11 @@ describe('evaluateMessage — content-confirmation cap (2026-07-30 FP)', () => {
       expect(v.meta['portErrors']).toBe(Number(calm.meta['portErrors'] ?? 0) + 1)
     })
 
-    it('a verdict that was never a capped kick does not ask the history at all', async () => {
+    it('a verdict that was never capped from a removal does not ask the history at all', async () => {
       const seen: number[][] = []
       for (const [reason, pSpam] of [['job_scam', 0.8], ['other_spam', 0.9], ['other_spam', 0.1]] as const) {
         const without = await evaluateMessage(makeInput(ad), llmSays(reason, pSpam))
+        expect(without.meta['cappedFrom'], reason).toBeUndefined()
         const withPort = await evaluateMessage(makeInput(ad), { ...llmSays(reason, pSpam), ...asked(99, seen) })
         expect(withPort.action, reason).toBe(without.action)
         expect(withPort.meta['escalatedPersistence']).toBeUndefined()
@@ -2652,22 +2653,24 @@ describe('evaluateMessage — content-confirmation cap (2026-07-30 FP)', () => {
       expect(seen).toEqual([])
     })
 
-    it('whatever the verdict and the count, only a capped ask-first delete at the bar changes, and only into a kick', async () => {
+    it('whatever the verdict and the count, only a delete capped from a removal changes at the bar: a kick back into a kick, a mute or ban into a mute', async () => {
       await fc.assert(fc.asyncProperty(
         fc.constantFrom('observe', 'delete', 'mute', 'kick', 'ban', 'none'),
-        fc.constantFrom(undefined, 'other_spam', 'private_invite_new'),
-        fc.constantFrom(undefined, 'kick', 'ban', 'mute'),
+        fc.constantFrom(undefined, 'cappedAskFirst', 'cappedImitable', 'cappedSoleWitness', 'cappedReply'),
+        fc.constantFrom(undefined, 'kick', 'ban', 'mute', 'delete', 'captcha'),
         fc.oneof(fc.integer({ min: -3, max: 40 }), fc.constantFrom(Number.NaN, Number.POSITIVE_INFINITY)),
         fc.boolean(),
-        async (action, askFirst, cappedFrom, prior, hasPort) => {
+        async (action, cap, cappedFrom, prior, hasPort) => {
           const meta: Record<string, string | number | boolean> = {}
-          if (askFirst !== undefined) meta['cappedAskFirst'] = askFirst
+          if (cap !== undefined) meta[cap] = true
           if (cappedFrom !== undefined) meta['cappedFrom'] = cappedFrom
-          const verdict = { action, reasonCode: 'other_spam', needsVote: true, pSpam: 0.8, signals: [], meta } as never
+          const verdict = { action, reasonCode: 'other_spam', needsVote: true, pSpam: 0.8, signals: [], banDurationSeconds: null, meta } as never
           const out = await escalatePersistentAsk(verdict, -100, 42, 7, hasPort ? asked(prior) : {})
-          const eligible = hasPort && action === 'delete' && askFirst !== undefined && cappedFrom === 'kick' &&
-            prior >= PERSISTENT_ASK_MIN_PRIOR
-          expect(out.action).toBe(eligible ? 'kick' : action)
+          const removal = cappedFrom === 'kick' || cappedFrom === 'mute' || cappedFrom === 'ban'
+          const eligible = hasPort && action === 'delete' && removal && prior >= PERSISTENT_ASK_MIN_PRIOR
+          expect(out.action).toBe(eligible ? (cappedFrom === 'kick' ? 'kick' : 'mute') : action)
+          expect(out.action === 'ban' && action !== 'ban').toBe(false)
+          expect(out.banDurationSeconds).toBeNull()
           expect(out.meta['escalatedPersistence']).toBe(eligible ? prior : undefined)
           expect(out.reasonCode).toBe('other_spam')
           expect(out.needsVote).toBe(true)

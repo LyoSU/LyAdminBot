@@ -233,11 +233,11 @@ export const ASK_BEFORE_KICK_REASON_CODES: ReadonlySet<string> = new Set([
 ])
 
 /**
- * How many earlier messages of one sender, in one chat, capped from a kick to
- * delete-and-ask inside `PERSISTENT_ASK_WINDOW_MS` give the kick back — see
+ * How many earlier messages of one sender, in one chat, capped from a removal
+ * to a delete inside `PERSISTENT_ASK_WINDOW_MS` give a removal back — see
  * `escalatePersistentAsk`.
  *
- * The cap waits for the chat's answer, and a chat that never answers leaves the
+ * A cap waits for the chat's answer, and a chat that never answers leaves the
  * sender in place: production 2026-12-06, one account posted the same line 12
  * times in 84 minutes and each copy was deleted and nothing else. Repetition
  * itself does not separate them. 14 days to that date, 106 capped kicks: five
@@ -247,9 +247,14 @@ export const ASK_BEFORE_KICK_REASON_CODES: ReadonlySet<string> = new Set([
  * that none of the others did was go on after being deleted: the most any
  * other sender reached was three capped deletes, inside two minutes.
  *
- * One sender in a fortnight is what this is set on, which is why the bar is
- * a fifth message and the act it restores is the kick the policy had already
- * chosen, not a ban.
+ * First set for the ask-first cap alone. 14 days to 2026-12-09, the same bar
+ * over every cap: 6 of 541 capped senders reach it, the one already covered
+ * and five held by the imitable-act or sole-witness cap, none of the six ever
+ * answered not-spam about. One of the five sent a one-character message 13
+ * times at seven-minute intervals and stayed.
+ *
+ * Six senders in a fortnight is what this is set on, which is why the bar is
+ * a fifth message and the act it restores is never heavier than a mute.
  */
 export const PERSISTENT_ASK_MIN_PRIOR = 4
 export const PERSISTENT_ASK_WINDOW_MS = 60 * 60 * 1000

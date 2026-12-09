@@ -2000,8 +2000,8 @@ export class MongoStore {
   }
 
   /**
-   * How many OTHER messages of this sender in this chat were capped from a kick
-   * to delete-and-ask since `since`. Distinct messages, because an edit decides
+   * How many OTHER messages of this sender in this chat were capped from a
+   * removal (kick, mute, ban) to a delete since `since`, by whichever cap. Distinct messages, because an edit decides
    * a message again. Zero when the chat answered "not spam" about the sender in
    * that time. Served by the (chatId, userId, createdAt) index.
    */
@@ -2009,11 +2009,26 @@ export class MongoStore {
     const [messageIds, vouched] = await Promise.all([
       this.decisions.distinct('messageId', {
         chatId, userId, createdAt: { $gte: since }, action: 'delete',
-        'meta.cappedAskFirst': { $exists: true }, messageId: { $gt: 0, $ne: exceptMessageId }
+        'meta.cappedFrom': { $in: ['kick', 'mute', 'ban'] }, messageId: { $gt: 0, $ne: exceptMessageId }
       }),
       this.labels.countDocuments({ chatId, userId, label: 'ham', labelledAt: { $gte: since } }, { limit: 1 })
     ])
     return vouched > 0 ? 0 : messageIds.length
+  }
+
+  /**
+   * How people in this chat ruled on this account's OTHER messages since
+   * `since`. One label per message and the latest ruling wins (`recordLabel`),
+   * so a spam ballot an admin later overturned counts once, as not-spam.
+   */
+  async rulingsAbout(
+    chatId: number, userId: number, exceptMessageId: number, since: Date
+  ): Promise<{ spam: number; ham: number }> {
+    const count = (label: 'ham' | 'spam'): Promise<number> => this.labels.countDocuments({
+      chatId, userId, label, messageId: { $ne: exceptMessageId }, labelledAt: { $gte: since }
+    })
+    const [spam, ham] = await Promise.all([count('spam'), count('ham')])
+    return { spam, ham }
   }
 
   /** The stored preview of a decided message, for a ruling made after a restart. */
@@ -2257,6 +2272,9 @@ export class MongoStore {
     peer: string
     deleteError: string | null
     muteError: string | null
+    /** The silence asked for, and the chat's earlier spam rulings it was set on. */
+    muteSeconds?: number
+    priorSpamRulings?: number
   }): Promise<void> {
     await this.votes.updateOne(
       { chatId, messageId },
@@ -2265,7 +2283,9 @@ export class MongoStore {
           enforcement: {
             deleted: outcome.deleted, muted: outcome.muted, peer: outcome.peer,
             ...(outcome.deleteError === null ? {} : { deleteError: outcome.deleteError }),
-            ...(outcome.muteError === null ? {} : { muteError: outcome.muteError })
+            ...(outcome.muteError === null ? {} : { muteError: outcome.muteError }),
+            ...(outcome.muteSeconds === undefined ? {} : { muteSeconds: outcome.muteSeconds }),
+            ...(outcome.priorSpamRulings === undefined ? {} : { priorSpamRulings: outcome.priorSpamRulings })
           }
         }
       }

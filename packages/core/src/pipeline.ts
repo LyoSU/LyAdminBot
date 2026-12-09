@@ -434,20 +434,28 @@ interface VerdictDraft {
 }
 
 /**
- * A kick capped to delete-and-ask is given back when the sender has gone on
+ * A removal capped to a delete is given back when the sender has gone on
  * posting through the deletes — see `PERSISTENT_ASK_MIN_PRIOR` for the numbers.
  *
- * Applied to the finished verdict, after every cap: a message another hold left
- * up (`observe`) is not a delete and is not escalated, and neither is a delete
- * that was never a kick. The reason code, the vote and the notice stay as they
- * were; only the act the policy first chose comes back. A failed read leaves
- * the delete, recorded like any other port failure.
+ * Whichever cap took the removal away: each of them answers "is this one
+ * message enough to remove its author", and a fifth capped message inside the
+ * hour is a different question. Applied to the finished verdict, after every
+ * cap: a message another hold left up (`observe`) is not a delete and is not
+ * escalated, and neither is a delete that was never a removal.
+ *
+ * What comes back is the mildest removal that answers it, not the act first
+ * chosen: a capped kick is a kick again, a capped mute or ban is a mute of the
+ * default length. The ban was capped because the evidence about the message
+ * did not carry it, and persistence adds nothing to that evidence. The reason
+ * code, the vote and the notice stay as they were. A failed read leaves the
+ * delete, recorded like any other port failure.
  */
 export const escalatePersistentAsk = async (
   verdict: Verdict, chatId: number, userId: number, messageId: number, ports: PipelinePorts
 ): Promise<Verdict> => {
   if (verdict.action !== 'delete') return verdict
-  if (verdict.meta['cappedAskFirst'] === undefined || verdict.meta['cappedFrom'] !== 'kick') return verdict
+  const cappedFrom = verdict.meta['cappedFrom']
+  if (cappedFrom !== 'kick' && cappedFrom !== 'mute' && cappedFrom !== 'ban') return verdict
   if (!ports.askHistory) return verdict
   let prior: number
   try {
@@ -459,7 +467,7 @@ export const escalatePersistentAsk = async (
   }
   if (!(prior >= PERSISTENT_ASK_MIN_PRIOR)) return verdict
   verdict.meta['escalatedPersistence'] = prior
-  return { ...verdict, action: 'kick' as VerdictAction }
+  return { ...verdict, action: (cappedFrom === 'kick' ? 'kick' : 'mute') as VerdictAction, banDurationSeconds: null }
 }
 
 export const evaluateMessage = async (

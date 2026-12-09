@@ -4,6 +4,7 @@ import {
   tallyVotes, voterRoster, voteEligibility, voteMayRecordDetection, VOTE_TENURE_ALONE_DAYS, VOTE_CHAT_TENURE_ALONE_DAYS,
   expiryOutcome, UNOPPOSED_EXPIRY_MIN_HAM, UNOPPOSED_EXPIRY_MIN_SPAM, reportWeight,
   distinctBallotVoters, noVotersShadowStamp, noVotersShadowOutcome, RECENT_VOTERS_WINDOW_DAYS,
+  voteMuteSeconds, VOTE_MUTE_LADDER_SECONDS, REPEAT_RULING_WINDOW_DAYS,
   type VoteBallot, type VoterStanding
 } from './voting.js'
 
@@ -426,6 +427,50 @@ describe('voteMayRecordDetection', () => {
     // LEARNED and fires globally. This governs one counter on one account, and
     // a single visible character is still something a voter read.
     expect(voteMayRecordDetection('?')).toBe(true)
+  })
+})
+
+describe('voteMuteSeconds', () => {
+  const [day, week, month] = VOTE_MUTE_LADDER_SECONDS
+
+  it('a first ruling, and a history that could not be read, silence for a day', () => {
+    expect(voteMuteSeconds({ spam: 0, ham: 0 })).toBe(day)
+    expect(voteMuteSeconds(null)).toBe(day)
+  })
+
+  it('the same chat ruling spam again silences for longer each time, up to the last step', () => {
+    expect(voteMuteSeconds({ spam: 1, ham: 0 })).toBe(week)
+    expect(voteMuteSeconds({ spam: 2, ham: 0 })).toBe(month)
+    expect(voteMuteSeconds({ spam: 40, ham: 0 })).toBe(month)
+  })
+
+  it('a chat that cleared the account more often than it convicted it has not made up its mind', () => {
+    expect(voteMuteSeconds({ spam: 1, ham: 2 })).toBe(day)
+    expect(voteMuteSeconds({ spam: 2, ham: 3 })).toBe(day)
+    // spam, not-spam, spam again: the third ruling is the second conviction.
+    expect(voteMuteSeconds({ spam: 1, ham: 1 })).toBe(week)
+  })
+
+  it('the longest step is shorter than the window the rulings are counted over', () => {
+    expect(month).toBeLessThan(REPEAT_RULING_WINDOW_DAYS * 86_400)
+    expect(day).toBeLessThan(week)
+    expect(week).toBeLessThan(month)
+  })
+
+  it('whatever the counts: always a step of the ladder, never shorter for one more spam ruling, never longer for one more not-spam', () => {
+    const count = fc.oneof(
+      fc.integer({ min: -5, max: 60 }), fc.double(),
+      fc.constantFrom(Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY)
+    )
+    fc.assert(fc.property(count, count, (spam, ham) => {
+      const got = voteMuteSeconds({ spam, ham })
+      expect(VOTE_MUTE_LADDER_SECONDS).toContain(got)
+      if (Number.isFinite(spam) && Number.isFinite(ham)) {
+        expect(voteMuteSeconds({ spam: spam + 1, ham })).toBeGreaterThanOrEqual(got)
+        expect(voteMuteSeconds({ spam, ham: ham + 1 })).toBeLessThanOrEqual(got)
+      }
+      if (!(spam >= 1)) expect(got).toBe(day)
+    }))
   })
 })
 

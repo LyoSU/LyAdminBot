@@ -390,6 +390,59 @@ export const voteMayRecordDetection = (learnText: string): boolean =>
   learnText.trim().length > 0
 
 /**
+ * How long the author is silenced when a chat rules a message spam: a day the
+ * first time, longer each time the SAME chat rules against the SAME account
+ * again — see `voteMuteSeconds`.
+ *
+ * The account-wide record of a ruling is deliberately once per chat (one room
+ * must not be able to strip an account's standing everywhere on its own), and
+ * the signal that lifts the caps needs two rooms. So inside one room nothing
+ * accumulated: production to 2026-12-09, one account was ruled spam by the
+ * same chat six times in a week, silenced for a day each time, and posted the
+ * same advert again 24.1 to 24.5 hours after every ruling. Seven days of
+ * stored ballots: 7 of 196 (chat, account) pairs had a second spam ruling from
+ * the same chat; 3 came back within the week with 14 more messages the
+ * classifier put at 0.8 or above, drawing 6 more spam rulings and 1 not-spam,
+ * and not one message that was left alone.
+ *
+ * The same rule replayed over 90 days of kept rulings to that date: 2,495 spam
+ * rulings, 186 of them a second or later one from the same chat, about 117
+ * accounts. Four of those accounts were ruled not-spam by that chat at some
+ * point afterwards, each a seller reposting adverts the chat had ruled against
+ * more often than for; an admin's "not spam" lifts the silence as it always did.
+ *
+ * What grows is the length of the room's own act in its own room. Nothing the
+ * pipeline decides about the account elsewhere moves.
+ */
+export const VOTE_MUTE_LADDER_SECONDS: readonly [number, number, number] =
+  [24 * 60 * 60, 7 * 24 * 60 * 60, 30 * 24 * 60 * 60]
+
+/**
+ * How far back a chat's earlier rulings about an account are counted. Longer
+ * than the longest step, so an account that sits one out does not come back to
+ * the first.
+ */
+export const REPEAT_RULING_WINDOW_DAYS = 90
+
+/**
+ * The silence for a spam ruling, given how this chat ruled on this account's
+ * OTHER messages before. `null` is "could not be read" and is the first step.
+ *
+ * A step is climbed per earlier spam ruling, and only while those are not
+ * outnumbered by the chat's not-spam rulings about the same account: a room
+ * that has cleared somebody as often as it has convicted them has not made up
+ * its mind, and the longer silence is for a room that has.
+ */
+export const voteMuteSeconds = (prior: { spam: number; ham: number } | null): number => {
+  const first = VOTE_MUTE_LADDER_SECONDS[0]
+  if (prior === null) return first
+  const spam = Number.isFinite(prior.spam) ? Math.max(0, Math.floor(prior.spam)) : 0
+  const ham = Number.isFinite(prior.ham) ? Math.max(0, Math.floor(prior.ham)) : Number.POSITIVE_INFINITY
+  if (spam < 1 || spam < ham) return first
+  return VOTE_MUTE_LADDER_SECONDS[Math.min(spam, VOTE_MUTE_LADDER_SECONDS.length - 1)] ?? first
+}
+
+/**
  * What one report is worth, before anybody else has voted.
  *
  * A report from a member on the chat's trusted list is the admin's word by

@@ -14,7 +14,7 @@ import {
   countsAgainstSender,
   shouldAutoLearn, autoLearnSource, VOTE_LEARN_STATUS, hasNetworkVoice, conversationLineFor, nsfwProfileHit,
   sexualScore, suggestiveProfileEvidence, profileHasCase,
-  voterRoster, voteEligibility, voteMayRecordDetection, reportWeight, needsRestitution, restitutionLiftsRestrictions,
+  voterRoster, voteEligibility, voteMayRecordDetection, voteMuteSeconds, VOTE_MUTE_LADDER_SECONDS, REPEAT_RULING_WINDOW_DAYS, reportWeight, needsRestitution, restitutionLiftsRestrictions,
   mergeTenureDays,
   type VoterStanding,
   classifyUrl, strongestTelegramLink, removesSender, truncate, mediaCategoryOf,
@@ -1800,7 +1800,6 @@ const reportAllowed = async (chatId: number, userId: number): Promise<boolean> =
   return true
 }
 
-const MUTE_AFTER_VOTE_SECONDS = 24 * 60 * 60
 
 /**
  * What Telegram has recently refused us here, per capability. See rights.ts —
@@ -2006,6 +2005,8 @@ const learnFromAutoVerdict = async (verdict: Verdict, text: string, chatId: numb
 interface VoteEnforcement {
   deleted: boolean
   muted: boolean
+  /** The silence asked for — see `voteMuteSeconds`. */
+  muteSeconds: number
 }
 
 /**
@@ -2125,7 +2126,23 @@ firstRuling = true): Promise<VoteEnforcement> => {
   const deleted = await gateway.moderationActions.deleteMessage(vote.chatId, vote.messageId)
     .then(() => true).catch((err: unknown) => { failure.deleted = telegramErrorName(err); return false })
   if (deleted) await removeSummon(vote.chatId, vote.summonMessageId ?? null, learnSource, vote.messageId)
-  const muted = await gateway.moderationActions.mute(vote.chatId, vote.targetUserId, MUTE_AFTER_VOTE_SECONDS)
+  /**
+   * Read before the mute and before this ruling's own label is written, and
+   * never about this message: a second ruling over the same question must not
+   * count the first as a repeat. A failed read is the first step, not a reason
+   * to leave the author unsilenced.
+   */
+  const priorRulings = await store.rulingsAbout(
+    vote.chatId, vote.targetUserId, vote.messageId, new Date(Date.now() - REPEAT_RULING_WINDOW_DAYS * 86_400_000)
+  ).catch(() => null)
+  const muteSeconds = voteMuteSeconds(priorRulings)
+  if (muteSeconds > VOTE_MUTE_LADDER_SECONDS[0]) {
+    log.info('vote_mute_repeat', {
+      chatId: vote.chatId, userId: vote.targetUserId, messageId: vote.messageId,
+      priorSpam: priorRulings?.spam ?? 0, priorHam: priorRulings?.ham ?? 0, muteSeconds
+    })
+  }
+  const muted = await gateway.moderationActions.mute(vote.chatId, vote.targetUserId, muteSeconds)
     .then((wrote) => {
       // The count this change is read by: how many ballots close over an account already banned.
       if (wrote === 'stands') log.info('vote_mute_stood', { chatId: vote.chatId, userId: vote.targetUserId, messageId: vote.messageId })
@@ -2148,7 +2165,8 @@ firstRuling = true): Promise<VoteEnforcement> => {
   // Kept on the question itself, not only in a log that rotates: a settled
   // vote whose author was never silenced is the row an audit has to find.
   await store.noteVoteEnforcement(vote.chatId, vote.messageId, {
-    deleted, muted, peer: peer.source, deleteError: failure.deleted, muteError: failure.muted
+    deleted, muted, peer: peer.source, deleteError: failure.deleted, muteError: failure.muted,
+    muteSeconds, ...(priorRulings === null ? {} : { priorSpamRulings: priorRulings.spam })
   }).catch(() => { /* the record is best-effort */ })
   /**
    * Not tidiness here: `passCaptcha` lifts restrictions with an EMPTY
@@ -2181,7 +2199,7 @@ firstRuling = true): Promise<VoteEnforcement> => {
    * already used. The removal and the mute still stand on a wordless ballot;
    * the durable counter does not.
    */
-  if (!firstRuling) return { deleted, muted }
+  if (!firstRuling) return { deleted, muted, muteSeconds }
   const hasContent = voteMayRecordDetection(vote.learnText)
   if (hasContent) {
     await store.recordSpamDetection(vote.chatId, vote.targetUserId)
@@ -2229,7 +2247,7 @@ firstRuling = true): Promise<VoteEnforcement> => {
     decidedBy: decided?.decidedBy, reasonCode: decided?.reasonCode
   }).catch(() => { /* the ruling is enforced; the record is best-effort */ })
 
-  return { deleted, muted }
+  return { deleted, muted, muteSeconds }
 }
 
 /**
@@ -4276,7 +4294,7 @@ const handleReport = async (message: Message, chat: Chat, reporter: Reporter, ar
     const action = enforced.muted ? 'mute' : enforced.deleted ? 'delete' : 'observe'
     const verdict: Verdict = {
       pSpam: 0.99, action, needsVote: false,
-      banDurationSeconds: enforced.muted ? MUTE_AFTER_VOTE_SECONDS : null,
+      banDurationSeconds: enforced.muted ? enforced.muteSeconds : null,
       decidedBy: 'deterministic',
       ruleId: 'admin_report', signals: [], reasonCode: 'admin_report',
       reasonEvidence: textPreview || null, meta: {}
