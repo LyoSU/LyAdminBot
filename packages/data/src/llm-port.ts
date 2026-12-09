@@ -738,6 +738,14 @@ export const buildSystemPrompt = (fence: string): string => {
     'the chat\'s behalf through a bot nobody added. "guest_bot_promo" is only for',
     'an ADVERT whose delivery by a summoned bot is reported in MESSAGE FACTS;',
     'a summoned assistant answering the person who called it is conversation.',
+    // Replay 2026-12-09 of 69 assistant deliveries: 12 called spam, every one
+    // the bot speaking of itself, 3 of them "phishing" at 0.85 and over.
+    'A summoned bot that speaks in its OWN name about ITSELF — its limit is',
+    'used up, it needs a subscription, it asks to be started, activated or',
+    'added to the chat before it can go on — poses as nobody and is not',
+    '"phishing": that is the bot\'s service notice to the person who called',
+    'it, conversation unless it sells something other than its own continued',
+    'use.',
     '',
     'What the SENDER\'s bio, business profile or own channel advertises describes',
     'the ACCOUNT, not the message under review. A promotional profile is a reason',
