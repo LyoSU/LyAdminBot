@@ -2423,15 +2423,19 @@ const restoreFalsePositive = async (params: {
     // ever in place, and the other one failing means "there was nothing there",
     // not "we could not". Both failing is the case worth reporting — the person
     // is still silenced and the moderator was about to be told otherwise.
+    // The refusals are kept by name: "the account has left" and "the peer is
+    // not in the cache" need different answers and used to log identically.
+    let unmuteError: string | null = null
+    let unbanError: string | null = null
     const unmuted = await gateway.tg.restrictChatMember({ chatId: params.chatId, userId: params.userId, restrictions: {} })
-      .then(() => true).catch(() => false)
+      .then(() => true).catch((err: unknown) => { unmuteError = telegramErrorName(err); return false })
     const unbanned = await gateway.tg.unbanChatMember({ chatId: params.chatId, participantId: params.userId })
-      .then(() => true).catch(() => false)
+      .then(() => true).catch((err: unknown) => { unbanError = telegramErrorName(err); return false })
     lifted = unmuted || unbanned
     if (!lifted) {
       log.warn('restore_lift_failed', {
         chatId: params.chatId, userId: params.userId, messageId: params.messageId,
-        by: params.byUserId, source: params.source
+        by: params.byUserId, source: params.source, unmuteError, unbanError
       })
     }
   }
