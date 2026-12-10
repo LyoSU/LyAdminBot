@@ -8826,7 +8826,10 @@ const wireCallbacks = (): void => {
               : await renderSettingsPanel(locale, chatId, action === 'root' ? 'root' : action)
         await tgEditMessage({
           chatId: query.user.id, message: query.messageId,
-          text: viewHtml(navView.text), replyMarkup: toKeyboard(navView.buttons)
+          text: viewHtml(navView.text), replyMarkup: toKeyboard(navView.buttons),
+          // The recent-actions rows carry links to this bot; without this the
+          // first of them grows a preview card under the list.
+          disableWebPreview: true
         }).catch(() => { /* unchanged → MESSAGE_NOT_MODIFIED, fine */ })
         await query.answer({})
         return

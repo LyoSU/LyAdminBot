@@ -588,6 +588,21 @@ describe('settings', () => {
     }
   })
 
+  it('a command or hashtag named on these screens is not left for Telegram to turn into a link', () => {
+    // 2026-12-10: the root named /rules and a #word bare, and both came out
+    // tappable — one sends a command into the PM, the other opens a search.
+    for (const [code, locale] of Object.entries(LOCALES)) {
+      for (const view of [
+        settingsPanel(locale, -100123, settingsState), antispamPanel(locale, -100123, settingsState),
+        bananPanel(locale, -100123, settingsState)
+      ]) {
+        const bare = view.text.replace(/<code>.*?<\/code>/g, '')
+        expect(bare, code).not.toMatch(/(^|\s)\/[a-z]+/m)
+        expect(bare, code).not.toMatch(/#\p{L}/u)
+      }
+    }
+  })
+
   it('the root switches nothing: every control lives one tap in', () => {
     const datas = settingsPanel(uk, -100123, settingsState).buttons.flat().map((b) => b.data ?? '')
     expect(datas.some((d) => /:(toggle_\w+|preset|banan_default|lang)(:|$)/.test(d))).toBe(false)
@@ -1810,12 +1825,24 @@ describe('chatActionsView — the way back to a correction after the notice is g
     expect(view.buttons.flat().map((b) => b.data)).toEqual(['set:-100:root'])
   })
 
-  it('opens each decision on the same card the notice linked to', () => {
+  it('opens each decision on the same card the notice linked to, from the row itself', () => {
     const view = chatActionsView(uk, -100, [entry()], { botUsername: 'LyAdminBot', now })
-    const urls = view.buttons.flat().map((b) => b.url).filter(Boolean)
-    expect(urls).toEqual([whyDeepLink('LyAdminBot', -100, 55, 7)])
+    expect(view.text).toContain(`<a href="${whyDeepLink('LyAdminBot', -100, 55, 7)}">${uk.notification.whyLink}</a>`)
     expect(view.text).toContain(uk.actions.ban)
-    expect(view.buttons.at(-1)?.[0]?.data).toBe('set:-100:root')
+    expect(view.text).toContain(uk.chatActions.footer)
+    // The links are in the rows: the only button is the way back.
+    expect(view.buttons).toEqual([[{ text: uk.settings.back, data: 'set:-100:root' }]])
+  })
+
+  it('is one line per decision, unnumbered', () => {
+    const view = chatActionsView(uk, -100, [entry(), entry({ userId: 8, messageId: 56 }), entry({ userId: 9, messageId: 0 })],
+      { botUsername: 'LyAdminBot', now })
+    const rows = view.text.split('\n').filter((line) => line.includes(uk.actions.ban))
+    expect(rows).toHaveLength(3)
+    for (const row of rows) expect(row).not.toMatch(/^\d+\./)
+    expect(rows.filter((row) => row.includes('<a href='))).toHaveLength(2)
+    // Title, blank, three rows, blank, footer.
+    expect(view.text.split('\n')).toHaveLength(7)
   })
 
   it('escapes names, names the unnamed by id, and marks what was reversed', () => {
@@ -1826,16 +1853,18 @@ describe('chatActionsView — the way back to a correction after the notice is g
     expect(view.text).toContain('&lt;b&gt;x&lt;/b&gt;')
     expect(view.text).toContain(uk.hiddenName(9))
     expect(view.text).toContain(uk.ownRestrictions.overturned)
-    // No username, no deep link: only the way back.
+    // No username, no deep link: only the way back, and no footer about a
+    // link that is not there.
+    expect(view.text).not.toContain('<a href=')
+    expect(view.text).not.toContain(uk.chatActions.footer)
     expect(view.buttons.flat().map((b) => b.data)).toEqual(['set:-100:root'])
   })
 
   it('offers no card for a decision that had no message, and shows at most the cap', () => {
     const many = Array.from({ length: CHAT_ACTIONS_SHOWN + 3 }, (_, i) => entry({ messageId: i === 0 ? 0 : 100 + i }))
     const view = chatActionsView(uk, -100, many, { botUsername: 'LyAdminBot', now })
-    const urls = view.buttons.flat().map((b) => b.url).filter(Boolean)
-    expect(urls).toHaveLength(CHAT_ACTIONS_SHOWN - 1)
-    expect(view.text).not.toContain(`${CHAT_ACTIONS_SHOWN + 1}.`)
+    expect(view.text.match(/<a href=/g)).toHaveLength(CHAT_ACTIONS_SHOWN - 1)
+    expect(view.text.split('\n').filter((line) => line.includes(uk.actions.ban))).toHaveLength(CHAT_ACTIONS_SHOWN)
   })
 })
 

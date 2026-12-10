@@ -384,9 +384,15 @@ export const CHAT_ACTIONS_SHOWN = 10
  *
  * The correction path that outlives the notice. Quiet mode takes the button off
  * a notice and the notice off the chat within seconds, so the list is where an
- * admin finds a decision again; each "Why?" opens the same card the notice's
+ * admin finds a decision again; each "why?" opens the same card the notice's
  * link does, where "Not spam" is. A row without a message (an arrival screened
- * with nothing to reply to) has no stored card to open and gets no button.
+ * with nothing to reply to) has no stored card to open and gets no link.
+ *
+ * One row per decision, with its link in the row. Until 2026-12-10 a row was
+ * two numbered lines and its card a numbered button below the list — ten rows
+ * made twenty lines and up to four rows of "N. Why?", with gaps in the count
+ * wherever a row had no card. The caller must send this with the web preview
+ * off, or the first link grows a preview of the bot itself.
  */
 export const chatActionsView = (
   locale: Locale,
@@ -400,26 +406,30 @@ export const chatActionsView = (
     return { text: [locale.chatActions.title, '', escapeHtml(locale.chatActions.empty)].join('\n'), buttons: [back] }
   }
   const o = locale.ownRestrictions
-  const lines = [locale.chatActions.title, '']
-  shown.forEach((entry, i) => {
-    const who = escapeHtml(entry.userLabel ?? locale.hiddenName(entry.userId))
-    lines.push(`${i + 1}. <b>${escapeHtml(locale.actions[entry.action])}</b>: ${who}`)
-    const ago = o.ago(humanSpan(locale, Math.max(0, (options.now - entry.at.getTime()) / 1000)))
-    const detail = [reasonText(locale, entry.reasonCode), ago, ...(entry.overturned ? [o.overturned] : [])]
-    lines.push(`<i>${escapeHtml(detail.join(', '))}</i>`)
-  })
-  lines.push('', escapeHtml(locale.chatActions.footer))
-
   const botUsername = options.botUsername
-  const links: ButtonSpec[] = botUsername
-    ? shown.flatMap((entry, i) => entry.messageId > 0
-      ? [{ text: o.whyButton(i + 1), url: whyDeepLink(botUsername, chatId, entry.messageId, entry.userId) }]
-      : [])
-    : []
-  const buttons: ButtonSpec[][] = []
-  for (let i = 0; i < links.length; i += 3) buttons.push(links.slice(i, i + 3))
-  buttons.push(back)
-  return { text: lines.join('\n'), buttons }
+  const rows = shown.map((entry) => {
+    const who = escapeHtml(entry.userLabel ?? locale.hiddenName(entry.userId))
+    const ago = o.ago(humanSpan(locale, Math.max(0, (options.now - entry.at.getTime()) / 1000)))
+    const why = botUsername && entry.messageId > 0
+      ? `<a href="${whyDeepLink(botUsername, chatId, entry.messageId, entry.userId)}">${escapeHtml(locale.notification.whyLink)}</a>`
+      : null
+    return [
+      `<b>${escapeHtml(locale.actions[entry.action])}</b>: ${who}`,
+      `<i>${escapeHtml(reasonText(locale, entry.reasonCode))}</i>`,
+      escapeHtml(ago),
+      ...(entry.overturned ? [escapeHtml(o.overturned)] : []),
+      ...(why ? [why] : [])
+    ].join(' · ')
+  })
+  // The footer explains the link, so it goes when no row carries one.
+  const linked = rows.some((row) => row.includes('<a href='))
+  return {
+    text: [
+      locale.chatActions.title, '', ...rows,
+      ...(linked ? ['', escapeHtml(locale.chatActions.footer)] : [])
+    ].join('\n'),
+    buttons: [back]
+  }
 }
 
 /** Whether there is anything to boast about — and anything to divide by. */
