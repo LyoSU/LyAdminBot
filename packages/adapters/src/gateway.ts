@@ -140,6 +140,29 @@ export interface EphemeralCommand {
 
 const ALBUM_BUFFER_MS = 600
 
+/**
+ * What the MTProto client is built with. `catchUp` makes a start replay what
+ * Telegram queued since the state stored in the session, instead of asking
+ * only for the current state and dropping the rest: read on 2026-12-10, a
+ * start without it called `updates.getState` and nothing sent while the
+ * process was away was ever delivered. It needs the session to outlive the
+ * process (a persistent volume at the session path); on an empty session it
+ * falls back to the current state by itself. A replay can repeat an update
+ * the previous process had already handled, which the delivery dedup and the
+ * idempotent executors absorb within a process but not across two.
+ */
+export const telegramClientOptions = (config: GatewayConfig): {
+  apiId: number
+  apiHash: string
+  storage: string
+  updates: { catchUp: true }
+} => ({
+  apiId: config.apiId,
+  apiHash: config.apiHash,
+  storage: config.session,
+  updates: { catchUp: true }
+})
+
 export class TelegramGateway {
   readonly tg: TelegramClient
   private readonly dispatcher: Dispatcher
@@ -160,11 +183,7 @@ export class TelegramGateway {
   private editEchoSink: (info: EditEcho) => void = () => { /* silent by default */ }
 
   constructor(private readonly config: GatewayConfig) {
-    this.tg = new TelegramClient({
-      apiId: config.apiId,
-      apiHash: config.apiHash,
-      storage: config.session
-    })
+    this.tg = new TelegramClient(telegramClientOptions(config))
     this.dispatcher = Dispatcher.for(this.tg)
 
     this.dispatcher.onNewMessage(async (msg: Message) => {
