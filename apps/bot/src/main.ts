@@ -52,13 +52,13 @@ import {
 } from '@lyadmin/data'
 import {
   captchaPrompt, chatActionsView, chatArrivalsView, ARRIVALS_SHOWN, arrivalBannable, arrivalSilent, type ArrivalEntry, cohortCard, cohortNotice, CHAT_ACTIONS_SHOWN, compactNotification, escapeHtml as escapeName, helpView,
-  langPanel, langPicker, parseCallback, resolveLocale, settingsDeepLink, settingsPanel,
+  langPanel, langPicker, parseCallback, resolveLocale, settingsDeepLink, settingsPanel, antispamPanel, bananPanel,
   filtersPanel, filterScriptsPanel, filterLocksPanel, filterListPanel, entryTag, FILTER_LIST_PAGE,
   warnPanel, warnNotice, rulesPanel, rulesView,
   nameIsPromo, ownRestrictionsView, OWN_RESTRICTIONS_SHOWN, startCard, startGroupHint, statsCard, topList, userMention, userProfileCard, votePrompt, voteResult,
   voterListView, whyCard, whyView,
   welcomeEditor, welcomeTextsScreen, welcomeGifsScreen, extrasEditor,
-  LOCALES, MOD_DONE, modPanel, whyDeepLink, type Locale, type UserFacts, type ViewMessage
+  LOCALES, MOD_DONE, modPanel, whyDeepLink, type Locale, type SettingsState, type UserFacts, type ViewMessage
 } from '@lyadmin/ui'
 import { loadConfig } from './config.js'
 import { JoinRequestLedger, createScreenLimiter } from './join-request.js'
@@ -2539,28 +2539,35 @@ const promptForChat = async (locale: Locale, chatId: number, text: string): Prom
   return title === null ? text : `${locale.panelForChat(escapeName(title))}\n\n${text}`
 }
 
-/** Settings panel always renders from a fresh group document. */
-const renderSettingsPanel = async (locale: Locale, chatId: number): Promise<ViewMessage> => {
+/** The settings root and the two screens that share its state. */
+type SettingsScreen = 'root' | 'antispam' | 'banan'
+
+/** Any of them always renders from a fresh group document. */
+const renderSettingsPanel = async (
+  locale: Locale, chatId: number, screen: SettingsScreen = 'root'
+): Promise<ViewMessage> => {
   const groupDoc = await store.getGroupDoc(chatId).catch(() => null)
   const policy = groupDocToChatPolicy(groupDoc as never)
-  const settings = (groupDoc as { settings?: { locale?: string; banan?: { default?: number } } } | null)?.settings
-  const bananDefaultSeconds = Number(settings?.banan?.default) || 600
-  return forChat(locale, chatId, settingsPanel(locale, chatId, {
+  const settings = (groupDoc as { settings?: { banan?: { default?: number } } } | null)?.settings
+  const state: SettingsState = {
     enabled: policy.enabled,
     preset: policy.preset,
     captchaEnabled: policy.captchaEnabled,
     votingEnabled: policy.votingEnabled,
     externalBanEnabled: policy.externalBanEnabled,
     quietMode: policy.quietMode ?? false,
-    bananDefaultSeconds,
-    locale: settings?.locale ?? 'en',
+    bananDefaultSeconds: Number(settings?.banan?.default) || 600,
     // Only what a refusal proved: an admin opening settings should learn why
     // the bot is idle in their chat without waiting for the in-chat notice,
     // which since 2026-10-15 goes out at most twice per blocked state.
-    missingRights: rights.knownGap(chatId),
-    filters: policy.filters ?? normalizeFilters(null),
-    warnings: policy.warnings ?? DEFAULT_WARN_SETTINGS
-  }))
+    missingRights: rights.knownGap(chatId)
+  }
+  const view = screen === 'antispam'
+    ? antispamPanel(locale, chatId, state)
+    : screen === 'banan'
+      ? bananPanel(locale, chatId, state)
+      : settingsPanel(locale, chatId, state)
+  return forChat(locale, chatId, view)
 }
 
 /** The filters screen or one of its two lists, from a fresh group document. */
@@ -8806,14 +8813,17 @@ const wireCallbacks = (): void => {
         await query.answer({})
         return
       }
-      if (action === 'lang_open' || action === 'root' || action === 'actions' || action === 'arrivals' || action === 'arr_all') {
+      if (
+        action === 'lang_open' || action === 'root' || action === 'antispam' || action === 'banan' ||
+        action === 'actions' || action === 'arrivals' || action === 'arr_all'
+      ) {
         const navView = action === 'lang_open'
           ? await renderLangPanel(locale, chatId)
           : action === 'actions'
             ? await renderChatActions(locale, chatId)
             : action === 'arrivals' || action === 'arr_all'
               ? await renderChatArrivals(locale, chatId, action === 'arr_all')
-              : await renderSettingsPanel(locale, chatId)
+              : await renderSettingsPanel(locale, chatId, action === 'root' ? 'root' : action)
         await tgEditMessage({
           chatId: query.user.id, message: query.messageId,
           text: viewHtml(navView.text), replyMarkup: toKeyboard(navView.buttons)
@@ -8861,9 +8871,12 @@ const wireCallbacks = (): void => {
       if (changed) {
         log.info('settings_changed', { chatId, by: query.user.id, action, value: value || undefined })
       }
-      // Every mutation re-renders the root panel — including a language pick,
-      // which returns the admin from the sub-screen back to the main panel.
-      const view = await renderSettingsPanel(locale, chatId)
+      // A tap lands back on the screen it was made on, so the next switch is
+      // one tap away. A language pick is the exception: it is a one-off choice,
+      // and returns the admin to the root, re-read in the new language's panel.
+      const view = await renderSettingsPanel(
+        locale, chatId, action === 'lang' ? 'root' : action === 'banan_default' ? 'banan' : 'antispam'
+      )
       await tgEditMessage({
         chatId: query.user.id, message: query.messageId,
         text: viewHtml(view.text), replyMarkup: toKeyboard(view.buttons)

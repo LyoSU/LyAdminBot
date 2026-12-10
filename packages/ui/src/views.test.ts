@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Verdict, SignalName, BotStats, ChatStats } from '@lyadmin/core'
-import { callbackData, captchaPrompt, chatActionsView, chatArrivalsView, cohortCard, cohortNotice, CHAT_ACTIONS_SHOWN, ownRestrictionsView, OWN_RESTRICTIONS_SHOWN, type OwnRestrictionEntry, startCard, statsCard, compactNotification, startGroupHint, langPanel, parseCallback, resolveLocale, settingsDeepLink, settingsPanel, topList, userProfileCard, userProfileLines, votePrompt, voterListView, voteResult, VOTERS_SHOWN_MAX, whyCard, whyDeepLink, whyView, welcomeEditor, welcomeTextsScreen, welcomeGifsScreen, extrasEditor, LOCALES, type UserFacts } from './views.js'
+import { callbackData, captchaPrompt, chatActionsView, chatArrivalsView, cohortCard, cohortNotice, CHAT_ACTIONS_SHOWN, ownRestrictionsView, OWN_RESTRICTIONS_SHOWN, type OwnRestrictionEntry, startCard, statsCard, compactNotification, startGroupHint, langPanel, parseCallback, resolveLocale, settingsDeepLink, settingsPanel, antispamPanel, bananPanel, topList, userProfileCard, userProfileLines, votePrompt, voterListView, voteResult, VOTERS_SHOWN_MAX, whyCard, whyDeepLink, whyView, welcomeEditor, welcomeTextsScreen, welcomeGifsScreen, extrasEditor, LOCALES, type UserFacts } from './views.js'
 import { uk } from './locales/uk.js'
 
 const makeVerdict = (overrides: Partial<Verdict> = {}): Verdict => ({
@@ -551,51 +551,149 @@ describe('settings', () => {
     expect(view.text).toBe(uk.settings.openInPm)
   })
 
+  const settingsState = {
+    enabled: true, preset: 'standard' as const, captchaEnabled: true, votingEnabled: true,
+    externalBanEnabled: true, quietMode: false, bananDefaultSeconds: 600
+  }
+
   it('every panel button carries the target chatId (the panel lives in PM)', () => {
-    const view = settingsPanel(uk, -1001234567890, {
-      enabled: true, preset: 'standard', captchaEnabled: false, votingEnabled: true,
-      externalBanEnabled: true, quietMode: false, bananDefaultSeconds: 300, locale: 'uk'
-    })
-    const datas = view.buttons.flat().map((b) => b.data ?? '')
-    expect(datas.length).toBeGreaterThan(0)
-    for (const data of datas) {
-      // Root panel routes to the antispam (set:), welcome (wel:) and extras
-      // (ext:) handlers — all must carry the target chatId and stay ≤64 bytes.
-      expect(data).toMatch(/^(set|wel|ext):-1001234567890:/)
-      expect(Buffer.byteLength(data)).toBeLessThanOrEqual(64)
+    const chat = -1001234567890
+    const state = { ...settingsState, captchaEnabled: false }
+    for (const view of [settingsPanel(uk, chat, state), antispamPanel(uk, chat, state), bananPanel(uk, chat, state)]) {
+      const datas = view.buttons.flat().map((b) => b.data ?? '')
+      expect(datas.length).toBeGreaterThan(0)
+      for (const data of datas) {
+        // The root routes to the antispam (set:), welcome (wel:) and extras
+        // (ext:) handlers — all must carry the target chatId and stay ≤64 bytes.
+        expect(data).toMatch(/^(set|wel|ext):-1001234567890:/)
+        expect(Buffer.byteLength(data)).toBeLessThanOrEqual(64)
+      }
     }
   })
 
-  it('quiet mode has its own toggle, and says where the notices went only while on', () => {
-    const state = {
-      enabled: true, preset: 'standard' as const, captchaEnabled: true, votingEnabled: true,
-      externalBanEnabled: true, quietMode: false, bananDefaultSeconds: 600, locale: 'uk'
+  it('the root is a map: every button is a section the text explains, in the same order', () => {
+    for (const [code, locale] of Object.entries(LOCALES)) {
+      const root = settingsPanel(locale, -100123, settingsState)
+      const labels = root.buttons.flat().map((b) => b.text)
+      expect(labels.length, code).toBe(10)
+      expect(new Set(labels).size, code).toBe(labels.length)
+      // Two to a row: ten sections are five rows, not the eleven the root had.
+      expect(root.buttons.every((row) => row.length === 2), code).toBe(true)
+      const explained = root.text.split('\n').filter((line) => line.includes(' — ')).map((line) => line.split(' — ')[0])
+      expect(explained, code).toEqual(labels)
+      for (const about of Object.values(locale.settings.about)) {
+        expect(about.length, code).toBeGreaterThan(0)
+        expect(about, code).not.toMatch(/[.\n]$/)
+      }
     }
-    const off = settingsPanel(uk, -100123, state)
-    expect(off.buttons.flat().map((b) => b.data)).toContain('set:-100123:toggle_quiet')
-    expect(off.text).toContain(`${uk.settings.quiet}: ${uk.settings.off}`)
+  })
+
+  it('the root switches nothing: every control lives one tap in', () => {
+    const datas = settingsPanel(uk, -100123, settingsState).buttons.flat().map((b) => b.data ?? '')
+    expect(datas.some((d) => /:(toggle_\w+|preset|banan_default|lang)(:|$)/.test(d))).toBe(false)
+    expect(datas).toContain('set:-100123:antispam')
+    expect(datas).toContain('set:-100123:banan')
+  })
+
+  it('the root says the anti-spam is off only while it is', () => {
+    const offLine = `⚪️ ${uk.settings.enabled}: ${uk.settings.off}`
+    expect(settingsPanel(uk, -100123, settingsState).text).not.toContain(offLine)
+    expect(settingsPanel(uk, -100123, { ...settingsState, enabled: false }).text.split('\n')).toContain(offLine)
+  })
+
+  it('the anti-spam screen names every control it carries and what it does', () => {
+    for (const [code, locale] of Object.entries(LOCALES)) {
+      const s = locale.settings
+      const view = antispamPanel(locale, -100123, settingsState)
+      const datas = view.buttons.flat().map((b) => b.data)
+      for (const action of ['toggle_enabled', 'preset:soft', 'preset:standard', 'preset:strict',
+        'toggle_captcha', 'toggle_voting', 'toggle_bandb', 'toggle_quiet', 'root']) {
+        expect(datas, code).toContain(`set:-100123:${action}`)
+      }
+      for (const [label, hint] of [
+        [s.preset, s.hints.preset], [s.captcha, s.hints.captcha], [s.voting, s.hints.voting],
+        [s.banDatabase, s.hints.banDatabase], [s.quiet, s.hints.quiet]
+      ] as const) {
+        expect(view.text.split('\n'), code).toContain(`<b>${label}</b> — ${hint}`)
+      }
+      // A switch that shares its row with another one has to be short.
+      for (const label of [s.captcha, s.voting]) {
+        expect(label.length, `${code}: ${label}`).toBeLessThanOrEqual(14)
+      }
+      const rowOf = (action: string): number =>
+        view.buttons.find((row) => row.some((b) => b.data === `set:-100123:${action}`))!.length
+      expect(rowOf('toggle_captcha'), code).toBe(2)
+      expect(rowOf('toggle_quiet'), code).toBe(1)
+    }
+  })
+
+  it('a switch shows its state as a dot and keeps its label', () => {
+    const texts = (state: typeof settingsState): string[] =>
+      antispamPanel(uk, -100123, state).buttons.flat().map((b) => b.text)
+    expect(texts(settingsState)).toContain(`🟢 ${uk.settings.captcha}`)
+    expect(texts({ ...settingsState, captchaEnabled: false })).toContain(`⚪️ ${uk.settings.captcha}`)
+    expect(texts(settingsState)).toContain(`✓ ${uk.settings.presets.standard}`)
+    expect(texts(settingsState)).toContain(uk.settings.presets.strict)
+  })
+
+  it('with the anti-spam off, the screen keeps only what still applies', () => {
+    const view = antispamPanel(uk, -100123, { ...settingsState, enabled: false })
+    expect(view.buttons.flat().map((b) => b.data)).toEqual([
+      'set:-100123:toggle_enabled', 'set:-100123:toggle_quiet', 'set:-100123:root'
+    ])
+    expect(view.text).toContain(uk.settings.antispamOff)
+    expect(view.text).not.toContain(uk.settings.hints.captcha)
+  })
+
+  it('the quiet switch is named after the notices, not after a mode of the chat', () => {
+    // 2026-12-10: "quiet mode" read as the chat being closed to its members.
+    for (const [code, locale] of Object.entries(LOCALES)) {
+      expect(locale.settings.quiet, code).not.toMatch(/режим|рэжым|mode?\b/i)
+    }
+    expect(uk.settings.quiet).toBe('Тихі сповіщення')
+  })
+
+  it('quiet mode has its own switch, and says where the notices went only while on', () => {
+    const off = antispamPanel(uk, -100123, settingsState)
+    expect(off.buttons.flat().map((b) => b.text)).toContain(`⚪️ ${uk.settings.quiet}`)
     expect(off.text).not.toContain(uk.settings.quietHint)
 
-    const on = settingsPanel(uk, -100123, { ...state, quietMode: true })
-    expect(on.text).toContain(`${uk.settings.quiet}: ${uk.settings.on}`)
-    expect(on.text).toContain(uk.settings.quietHint)
+    for (const enabled of [true, false]) {
+      const on = antispamPanel(uk, -100123, { ...settingsState, enabled, quietMode: true })
+      expect(on.buttons.flat().map((b) => b.text)).toContain(`🟢 ${uk.settings.quiet}`)
+      expect(on.text).toContain(uk.settings.quietHint)
+      // The long explanation replaces the short one rather than repeating it.
+      expect(on.text).not.toContain(uk.settings.hints.quiet)
+    }
+  })
+
+  it('the banan screen marks the duration in force, the ten-minute default included', () => {
+    const marked = (seconds: number): (string | undefined)[] =>
+      bananPanel(uk, -100123, { ...settingsState, bananDefaultSeconds: seconds })
+        .buttons.flat().filter((b) => b.text.startsWith('✓ ')).map((b) => b.data)
+    expect(marked(600)).toEqual(['set:-100123:banan_default:600'])
+    expect(marked(86400)).toEqual(['set:-100123:banan_default:86400'])
+    const view = bananPanel(uk, -100123, settingsState)
+    expect(view.text).toContain(uk.settings.bananHint)
+    expect(view.buttons.flat().map((b) => b.text)).toEqual([
+      `5 ${uk.banan.units.m}`, `✓ 10 ${uk.banan.units.m}`, `30 ${uk.banan.units.m}`,
+      `1 ${uk.banan.units.h}`, `1 ${uk.banan.units.d}`, uk.settings.back
+    ])
   })
 
   it('names the missing rights in one line, only when a refusal proved them missing', () => {
     // Since 2026-10-15 the in-chat ask goes out at most twice per blocked
     // state; the panel is where an admin keeps learning why nothing is removed.
-    const state = {
-      enabled: true, preset: 'standard' as const, captchaEnabled: true, votingEnabled: true,
-      externalBanEnabled: true, quietMode: false, bananDefaultSeconds: 600, locale: 'uk'
-    }
-    expect(settingsPanel(uk, -100123, state).text).not.toContain('⚠️')
+    const state = settingsState
+    const rightsLines = (text: string): string[] => text.split('\n').filter((line) => line.startsWith('⚠️ Бракує'))
+    expect(rightsLines(settingsPanel(uk, -100123, state).text)).toEqual([])
     for (const missingRights of [null, { deleteBlocked: false, senderBlocked: false }]) {
-      expect(settingsPanel(uk, -100123, { ...state, missingRights }).text).not.toContain('⚠️')
+      expect(rightsLines(settingsPanel(uk, -100123, { ...state, missingRights }).text)).toEqual([])
     }
     const both = settingsPanel(uk, -100123, { ...state, missingRights: { deleteBlocked: true, senderBlocked: true } })
-    expect(both.text.split('\n')).toContain('⚠️ Бракує прав: видаляти повідомлення, блокувати користувачів')
+    expect(rightsLines(both.text)).toEqual(['⚠️ Бракує прав: видаляти повідомлення, блокувати користувачів'])
     const one = settingsPanel(uk, -100123, { ...state, missingRights: { deleteBlocked: false, senderBlocked: true } })
-    expect(one.text.split('\n')).toContain('⚠️ Бракує права: блокувати користувачів')
+    expect(rightsLines(one.text)).toEqual(['⚠️ Бракує права: блокувати користувачів'])
 
     for (const [code, locale] of Object.entries(LOCALES)) {
       for (const gap of [
@@ -614,18 +712,12 @@ describe('settings', () => {
   })
 
   it('the root panel opens the recent-actions screen', () => {
-    const root = settingsPanel(uk, -100123, {
-      enabled: true, preset: 'standard', captchaEnabled: true, votingEnabled: true,
-      externalBanEnabled: true, quietMode: true, bananDefaultSeconds: 600, locale: 'uk'
-    })
+    const root = settingsPanel(uk, -100123, { ...settingsState, quietMode: true })
     expect(root.buttons.flat().map((b) => b.data)).toContain('set:-100123:actions')
   })
 
   it('language lives behind its own screen, not inline on the root panel', () => {
-    const root = settingsPanel(uk, -100123, {
-      enabled: true, preset: 'standard', captchaEnabled: false, votingEnabled: true,
-      externalBanEnabled: true, quietMode: false, bananDefaultSeconds: 600, locale: 'uk'
-    })
+    const root = settingsPanel(uk, -100123, settingsState)
     const rootDatas = root.buttons.flat().map((b) => b.data ?? '')
     // The root panel opens the language screen but never sets a language directly.
     expect(rootDatas).toContain('set:-100123:lang_open')

@@ -128,7 +128,7 @@ export const en: Locale = {
 
   writeFailed: '⚠️ Not saved — try again.',
   hiddenName: (userId) => `user ${userId}`,
-  panelForChat: (chatTitle) => `⚙️ Group: <b>${chatTitle}</b>`,
+  panelForChat: (chatTitle) => `💬 Group: <b>${chatTitle}</b>`,
 
   lang: {
     pickerTitle: 'Pick a language:',
@@ -627,20 +627,47 @@ export const en: Locale = {
   settings: {
     openInPm: 'Settings are in a private chat with the bot — tap the button.',
     openInPmButton: '⚙️ Open settings',
-    title: '⚙️ <b>Anti-spam settings</b>',
+    title: '⚙️ <b>Settings</b>',
+    groups: { protection: 'Protection and order', chat: 'Chat', log: 'Log' },
+    about: {
+      antispam: 'the bot removes spam and scammers on its own',
+      filters: 'what the chat forbids: languages, message types, words',
+      warnings: 'how many before a penalty, and which penalty',
+      rules: 'the text shown by /rules',
+      welcome: 'what the bot says to new members',
+      extras: 'saved replies to a #word',
+      banan: 'a playful mute and how long it lasts',
+      language: 'the language the bot writes in here',
+      actions: 'what the bot did in the chat, and why',
+      arrivals: 'who joined in the past week'
+    },
+    antispamButton: '🛡 Anti-spam',
+    antispamTitle: '🛡 <b>Anti-spam</b>',
+    antispamIntro: 'The bot removes spam and blocks scammers on its own.',
+    antispamOff: 'The bot is not checking messages or new members right now. Filters work independently of this switch.',
     preset: 'Mode',
     presets: { soft: 'Soft', standard: 'Standard', strict: 'Strict' },
-    captcha: 'Captcha for newcomers',
-    voting: 'Community voting',
+    captcha: 'Captcha',
+    voting: 'Voting',
     enabled: 'Anti-spam',
     banDatabase: 'Spam databases',
-    quiet: 'Quiet mode',
+    quiet: 'Quiet notices',
+    hints: {
+      preset: 'how sure the bot must be before it acts. Soft touches only obvious spam; Strict catches more but is wrong more often.',
+      captcha: 'a newcomer confirms with one tap that they are not a bot.',
+      voting: 'when the bot is unsure, it asks the chat: spam or not.',
+      banDatabase: 'the bot checks every account against shared lists of known spammers.',
+      quiet: 'the bot’s notices about removed spam arrive without a sound and disappear within seconds. Members are not restricted in any way.'
+    },
     quietHint: '🤫 Notices about confident actions arrive silently, without buttons, and disappear after 5 s. Everything the bot did is under “🧾 Recent actions”. Votes and uncertain decisions show as usual.',
     rightsMissing: ({ deleteBlocked, senderBlocked }) => {
       const missing = [...(deleteBlocked ? ['"Delete messages"'] : []), ...(senderBlocked ? ['"Ban users"'] : [])]
       return (missing.length > 1 ? '⚠️ Missing rights: ' : '⚠️ Missing right: ') + missing.join(', ')
     },
-    banan: 'Banan duration',
+    bananButton: '🍌 Banan',
+    bananTitle: '🍌 <b>Banan</b>',
+    bananHint: 'A playful mute with the /banan command. This sets how long it lasts when the command gives no time.',
+    languageButton: '🌐 Language',
     language: 'Bot language in this chat',
     languageSaved: 'Chat language updated',
     welcome: '👋 Greeting',
@@ -652,9 +679,6 @@ export const en: Locale = {
 
   filters: {
     button: '🧹 Filters',
-    summary: (scripts, locks) => scripts + locks === 0
-      ? 'Filters: off'
-      : `Filters: languages ${scripts}, locks ${locks}`,
     title: '🧹 <b>Filters</b>',
     intro: 'Chat rules the bot applies to the letter: a blocked script or message type is removed even when it is not spam.',
     scriptsButton: (on) => `🔤 Languages${on > 0 ? ` (${on})` : ''}`,
@@ -738,7 +762,6 @@ export const en: Locale = {
 
   warn: {
     settingsButton: '⚠️ Warnings',
-    summary: (limit, action) => `Warnings: ${limit} → ${action}`,
     title: '⚠️ <b>Warnings</b>',
     hint: 'An admin warns with /warn in reply to a message, or with the button in /mod. Filters can warn newcomers too. When warnings reach the limit, the bot applies the action and resets the count. Each warning expires after 30 days.',
     limitLine: 'Limit',

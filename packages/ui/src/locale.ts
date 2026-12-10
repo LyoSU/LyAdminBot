@@ -766,26 +766,58 @@ export interface Locale {
   settings: {
     openInPm: string
     openInPmButton: string
+    /** Root screen title: the hub for everything a chat can configure. */
     title: string
+    /** Headers of the three groups the root lists its sections under. */
+    groups: { protection: string; chat: string; log: string }
+    /**
+     * What each section is, in words a first-time admin understands, as the
+     * tail of "🧹 Section — …": lower-case start, no full stop.
+     */
+    about: {
+      antispam: string; filters: string; warnings: string; rules: string
+      welcome: string; extras: string; banan: string; language: string
+      actions: string; arrivals: string
+    }
+    /** Root button label of the anti-spam section. */
+    antispamButton: string
+    antispamTitle: string
+    /** One line under the anti-spam title while it is on. */
+    antispamIntro: string
+    /** Shown instead of the intro while anti-spam is off: what stopped, what did not. */
+    antispamOff: string
     preset: string
     presets: { soft: string; standard: string; strict: string }
+    /** Switch labels. Short: two of them share a button row. */
     captcha: string
     voting: string
     enabled: string
     /** External ban databases (lols/CAS) toggle label. */
     banDatabase: string
-    /** Quiet-mode toggle label. */
+    /**
+     * Quiet-mode toggle label. Has to name the bot's notices: until 2026-12-10
+     * it read "quiet mode", which admins took for the chat being closed to its
+     * members, as a switch of that name is in other bots.
+     */
     quiet: string
-    /** Panel line shown while quiet mode is on: what it does, where to look. */
+    /**
+     * What each anti-spam control does, as the tail of "<b>Label</b> — …":
+     * lower-case start, full stop at the end.
+     */
+    hints: { preset: string; captcha: string; voting: string; banDatabase: string; quiet: string }
+    /** Shown while quiet mode is on: what it does, where to look. */
     quietHint: string
     /**
      * One status line naming the rights a refusal proved missing in this chat.
      * Called only when at least one of the two is missing.
      */
     rightsMissing: (gap: { deleteBlocked: boolean; senderBlocked: boolean }) => string
-    /** Default /banan mute-duration row label. */
-    banan: string
-    /** Group interface-language row label + toast on change. */
+    /** Default /banan mute duration: root button, its screen title and hint. */
+    bananButton: string
+    bananTitle: string
+    bananHint: string
+    /** Group interface-language: root button, screen label, toast on change. */
+    languageButton: string
     language: string
     languageSaved: string
     /** Root-panel buttons that open the welcome / extras editors. */
@@ -803,8 +835,6 @@ export interface Locale {
   filters: {
     /** Root-panel button. */
     button: string
-    /** Root-panel status line: off, or how many of each family are on. */
-    summary: (scripts: number, locks: number) => string
     /** Screen header (HTML) and the one paragraph saying what filters are. */
     title: string
     intro: string
@@ -843,7 +873,6 @@ export interface Locale {
   warn: {
     /** Settings-panel button and status line. */
     settingsButton: string
-    summary: (limit: number, action: string) => string
     title: string
     hint: string
     limitLine: string

@@ -1261,104 +1261,171 @@ export interface SettingsState {
   quietMode: boolean
   /** Default /banan mute duration, in seconds. */
   bananDefaultSeconds: number
-  /** Current group interface-language code (uk/en/ru/tr/by). */
-  locale: string
   /**
    * Rights a refusal proved missing in this chat, or null/absent when none is
-   * known. Shown as one line at the top of the panel.
+   * known. Shown as one line at the top of the root.
    */
   missingRights?: { deleteBlocked: boolean; senderBlocked: boolean } | null
-  /** House-rule filters; absent reads as all off. */
-  filters?: ChatFilters
-  /** Warning limit and action; absent hides the line. */
-  warnings?: WarnSettings
 }
 
 const langName = (code: string): string => LOCALES[code]?.languageName ?? code
 
-/** Preset mute durations (seconds) offered on the panel + their short labels. */
-const BANAN_PRESETS = [300, 1800, 3600, 86400] as const
+/**
+ * Default /banan durations offered on its screen, in seconds. Ten minutes is
+ * here because it is what a chat that never opened the screen runs on: the
+ * value in force has to be one of the options, or nothing shows as picked.
+ */
+const BANAN_PRESETS = [300, 600, 1800, 3600, 86400] as const
+
+/** "5 min" / "1 h" / "1 d" — the largest unit the value divides into evenly. */
 const bananLabel = (locale: Locale, seconds: number): string => {
   const u = locale.banan.units
-  switch (seconds) {
-    case 300: return `5${u.m}`
-    case 1800: return `30${u.m}`
-    case 3600: return `1${u.h}`
-    case 86400: return `1${u.d}`
-    default: return `${seconds}s`
+  if (seconds % 86400 === 0) return `${seconds / 86400} ${u.d}`
+  if (seconds % 3600 === 0) return `${seconds / 3600} ${u.h}`
+  return `${Math.max(1, Math.round(seconds / 60))} ${u.m}`
+}
+
+/**
+ * A two-state switch on a button: a lit dot when on, a hollow one when off.
+ * The label stays the same in both states, so the button does not jump under
+ * the finger and the state reads from the dot alone.
+ */
+const switchLabel = (on: boolean, label: string): string => `${on ? '🟢' : '⚪️'} ${label}`
+
+/**
+ * PM settings root: a map of the panel. Every section is named with what it
+ * is, in the order and grouping of the buttons below, so an admin who has never
+ * run a bot can tell where a thing lives before tapping. Nothing is switched
+ * here — every control is one tap in, on a screen that says what it does.
+ * Until 2026-12-10 the root carried all fifteen controls at once, eleven rows
+ * of them, and repeated each value in the text above. Only what needs acting
+ * on is stated as a status: missing rights, and the anti-spam being off.
+ * Every button carries the target chatId.
+ */
+export const settingsPanel = (locale: Locale, chatId: number, state: SettingsState): ViewMessage => {
+  const s = locale.settings
+  type Section = { label: string; about: string; data: string }
+  const screen = (label: string, about: string, name: string): Section =>
+    ({ label, about, data: callbackData.settings(chatId, name) })
+  const groups: { title: string; sections: Section[] }[] = [
+    {
+      title: s.groups.protection,
+      sections: [
+        screen(s.antispamButton, s.about.antispam, 'antispam'),
+        screen(locale.filters.button, s.about.filters, 'flt'),
+        screen(locale.warn.settingsButton, s.about.warnings, 'wrn'),
+        screen(locale.rules.settingsButton, s.about.rules, 'rul')
+      ]
+    },
+    {
+      title: s.groups.chat,
+      sections: [
+        // These two editors have their own handlers.
+        { label: s.welcome, about: s.about.welcome, data: callbackData.welcome(chatId, 'open') },
+        { label: s.extras, about: s.about.extras, data: callbackData.extras(chatId, 'open') },
+        screen(s.bananButton, s.about.banan, 'banan'),
+        screen(s.languageButton, s.about.language, 'lang_open')
+      ]
+    },
+    {
+      // Last, because these are not settings: what happened in the chat.
+      title: s.groups.log,
+      sections: [
+        screen(locale.chatActions.button, s.about.actions, 'actions'),
+        screen(locale.arrivals.button, s.about.arrivals, 'arrivals')
+      ]
+    }
+  ]
+  // First, because they explain everything below. Since 2026-10-15 the in-chat
+  // ask for rights goes out at most twice per blocked state, so the panel is
+  // where an admin keeps finding out why nothing gets removed.
+  const alerts = [
+    ...(state.missingRights && (state.missingRights.deleteBlocked || state.missingRights.senderBlocked)
+      ? [s.rightsMissing(state.missingRights)]
+      : []),
+    ...(state.enabled ? [] : [switchLabel(false, `${s.enabled}: ${s.off}`)])
+  ]
+  return {
+    text: [
+      s.title,
+      ...(alerts.length > 0 ? ['', ...alerts] : []),
+      ...groups.flatMap((group) => [
+        '',
+        `<b>${group.title}</b>`,
+        ...group.sections.map((section) => `${section.label} — ${section.about}`)
+      ])
+    ].join('\n'),
+    // The same sections in the same order, two to a row.
+    buttons: groups.flatMap((group) => pairs(group.sections.map(({ label, data }) => ({ text: label, data }))))
   }
 }
 
-/** PM settings panel. Every button carries the target chatId. */
-export const settingsPanel = (locale: Locale, chatId: number, state: SettingsState): ViewMessage => {
-  const onOff = (v: boolean): string => (v ? locale.settings.on : locale.settings.off)
-  const presetLabel = locale.settings.presets[state.preset]
-  const mark = (preset: SettingsState['preset']): string =>
-    state.preset === preset ? `✓ ${locale.settings.presets[preset]}` : locale.settings.presets[preset]
-
-  const bananRow: ButtonSpec[] = BANAN_PRESETS.map((sec) => ({
-    text: state.bananDefaultSeconds === sec ? `✓ ${bananLabel(locale, sec)}` : bananLabel(locale, sec),
-    data: callbackData.settings(chatId, 'banan_default', String(sec))
-  }))
-
+/**
+ * The anti-spam screen: the master switch, the strictness, and the four things
+ * that can be turned off one by one — each named in the text with what it does.
+ * With the master switch off, only what still applies is left on the screen.
+ */
+export const antispamPanel = (locale: Locale, chatId: number, state: SettingsState): ViewMessage => {
+  const s = locale.settings
+  const hint = (label: string, text: string): string => `<b>${label}</b> — ${text}`
+  const toggle = (on: boolean, label: string, action: string): ButtonSpec =>
+    ({ text: switchLabel(on, label), data: callbackData.settings(chatId, action) })
+  const mark = (preset: SettingsState['preset']): ButtonSpec => ({
+    text: checked(state.preset === preset, s.presets[preset]),
+    data: callbackData.settings(chatId, 'preset', preset)
+  })
+  const master = toggle(state.enabled, `${s.enabled}: ${state.enabled ? s.on : s.off}`, 'toggle_enabled')
+  // Quiet mode outlives the master switch: filters and warnings post notices too.
+  const quiet = toggle(state.quietMode, s.quiet, 'toggle_quiet')
+  // Said where the switch is: an admin who turned it on and then misses the
+  // notices has to be told where they went.
+  const quietLines = state.quietMode ? ['', s.quietHint] : [hint(s.quiet, s.hints.quiet)]
+  const back: ButtonSpec[] = [{ text: s.back, data: callbackData.settings(chatId, 'root') }]
+  if (!state.enabled) {
+    return {
+      text: [s.antispamTitle, '', s.antispamOff, '', ...quietLines.filter((line) => line !== '')].join('\n'),
+      buttons: [[master], [quiet], back]
+    }
+  }
   return {
     text: [
-      locale.settings.title,
+      s.antispamTitle,
       '',
-      // First, because it explains everything below: since 2026-10-15 the
-      // in-chat ask for rights goes out at most twice per blocked state, so the
-      // panel is where an admin keeps finding out why nothing gets removed.
-      ...(state.missingRights && (state.missingRights.deleteBlocked || state.missingRights.senderBlocked)
-        ? [locale.settings.rightsMissing(state.missingRights), '']
-        : []),
-      `${locale.settings.enabled}: ${onOff(state.enabled)}`,
-      `${locale.settings.preset}: ${presetLabel}`,
-      `${locale.settings.captcha}: ${onOff(state.captchaEnabled)}`,
-      `${locale.settings.voting}: ${onOff(state.votingEnabled)}`,
-      `${locale.settings.banDatabase}: ${onOff(state.externalBanEnabled)}`,
-      `${locale.settings.quiet}: ${onOff(state.quietMode)}`,
-      `${locale.settings.banan}: ${bananLabel(locale, state.bananDefaultSeconds)}`,
-      `${locale.settings.language}: ${langName(state.locale)}`,
-      locale.filters.summary(
-        state.filters?.scripts.length ?? 0,
-        (state.filters?.locks.length ?? 0) + (state.filters?.words.length ?? 0) + (state.filters?.flood ? 1 : 0)
-      ),
-      ...(state.warnings
-        ? [locale.warn.summary(state.warnings.limit, locale.warn.actions[state.warnings.action])]
-        : []),
-      // Said where the switch is: an admin who turned it on and then misses the
-      // notices has to be told where they went.
-      ...(state.quietMode ? ['', locale.settings.quietHint] : [])
+      s.antispamIntro,
+      '',
+      hint(s.preset, s.hints.preset),
+      hint(s.captcha, s.hints.captcha),
+      hint(s.voting, s.hints.voting),
+      hint(s.banDatabase, s.hints.banDatabase),
+      ...quietLines
     ].join('\n'),
     buttons: [
-      [{ text: `${locale.settings.enabled}: ${onOff(state.enabled)}`, data: callbackData.settings(chatId, 'toggle_enabled') }],
+      [master],
+      [mark('soft'), mark('standard'), mark('strict')],
       [
-        { text: mark('soft'), data: callbackData.settings(chatId, 'preset', 'soft') },
-        { text: mark('standard'), data: callbackData.settings(chatId, 'preset', 'standard') },
-        { text: mark('strict'), data: callbackData.settings(chatId, 'preset', 'strict') }
+        toggle(state.captchaEnabled, s.captcha, 'toggle_captcha'),
+        toggle(state.votingEnabled, s.voting, 'toggle_voting')
       ],
-      [{ text: `${locale.settings.captcha}: ${onOff(state.captchaEnabled)}`, data: callbackData.settings(chatId, 'toggle_captcha') }],
-      [{ text: `${locale.settings.voting}: ${onOff(state.votingEnabled)}`, data: callbackData.settings(chatId, 'toggle_voting') }],
-      [{ text: `${locale.settings.banDatabase}: ${onOff(state.externalBanEnabled)}`, data: callbackData.settings(chatId, 'toggle_bandb') }],
-      [{ text: `${locale.settings.quiet}: ${onOff(state.quietMode)}`, data: callbackData.settings(chatId, 'toggle_quiet') }],
-      [
-        { text: locale.filters.button, data: callbackData.settings(chatId, 'flt') },
-        { text: locale.warn.settingsButton, data: callbackData.settings(chatId, 'wrn') }
-      ],
-      [
-        { text: locale.chatActions.button, data: callbackData.settings(chatId, 'actions') },
-        { text: locale.arrivals.button, data: callbackData.settings(chatId, 'arrivals') }
-      ],
-      bananRow,
-      // Welcome + extras editors live behind their own screens.
-      [
-        { text: locale.settings.welcome, data: callbackData.welcome(chatId, 'open') },
-        { text: locale.rules.settingsButton, data: callbackData.settings(chatId, 'rul') },
-        { text: locale.settings.extras, data: callbackData.extras(chatId, 'open') }
-      ],
-      // Language lives behind its own screen to keep the root panel compact.
-      [{ text: `🌐 ${locale.settings.language}: ${langName(state.locale)}`, data: callbackData.settings(chatId, 'lang_open') }]
+      [toggle(state.externalBanEnabled, s.banDatabase, 'toggle_bandb')],
+      // A row of its own: it is about what the bot posts, not what it catches,
+      // and its label names the notices, which is too long for half a row.
+      [quiet],
+      back
     ]
+  }
+}
+
+/** How long a /banan lasts when the command names no time. */
+export const bananPanel = (locale: Locale, chatId: number, state: SettingsState): ViewMessage => {
+  const s = locale.settings
+  const options: ButtonSpec[] = BANAN_PRESETS.map((sec) => ({
+    text: checked(state.bananDefaultSeconds === sec, bananLabel(locale, sec)),
+    data: callbackData.settings(chatId, 'banan_default', String(sec))
+  }))
+  return {
+    text: `${s.bananTitle}\n\n${s.bananHint}`,
+    // Three and two: five across is narrower than a label on a small phone.
+    buttons: [options.slice(0, 3), options.slice(3), [{ text: s.back, data: callbackData.settings(chatId, 'root') }]]
   }
 }
 
@@ -1523,7 +1590,7 @@ export const rulesPanel = (
   ]]
   if (rules !== null) {
     buttons.push([{
-      text: `${r.inWelcome}: ${inWelcome ? locale.settings.on : locale.settings.off}`,
+      text: switchLabel(inWelcome, r.inWelcome),
       data: callbackData.settings(chatId, 'rul_w')
     }])
   }
@@ -1568,7 +1635,7 @@ export const filterScriptsPanel = (locale: Locale, chatId: number, filters: Chat
         data: callbackData.settings(chatId, 'flt_s', script)
       }))),
       [{
-        text: `${f.nameScripts}: ${filters.nameScripts ? locale.settings.on : locale.settings.off}`,
+        text: switchLabel(filters.nameScripts, f.nameScripts),
         data: callbackData.settings(chatId, 'flt_name')
       }],
       [{ text: locale.settings.back, data: callbackData.settings(chatId, 'flt') }]

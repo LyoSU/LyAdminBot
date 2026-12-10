@@ -44,16 +44,14 @@ describe('filters screens', () => {
     expect(filtersPanel(uk, CHAT, f).text).toContain('Арабська, фарсі, Китайська')
   })
 
-  it('the root panel names the filters and opens them', () => {
+  it('the root panel says what the filters are and opens them', () => {
     const uk = LOCALES['uk']!
-    const state = {
-      enabled: true, preset: 'standard' as const, captchaEnabled: true, votingEnabled: true,
-      externalBanEnabled: true, quietMode: false, bananDefaultSeconds: 600, locale: 'uk'
-    }
-    expect(settingsPanel(uk, CHAT, state).text).toContain('Фільтри: вимкнено')
-    const on = settingsPanel(uk, CHAT, { ...state, filters: { ...DEFAULT_FILTERS, scripts: ['han'], locks: ['gifs', 'voice'] } })
-    expect(on.text).toContain('Фільтри: мови 1, заборони 2')
-    expect(on.buttons.flat().some((b) => b.data === `set:${CHAT}:flt`)).toBe(true)
+    const root = settingsPanel(uk, CHAT, {
+      enabled: true, preset: 'standard', captchaEnabled: true, votingEnabled: true,
+      externalBanEnabled: true, quietMode: false, bananDefaultSeconds: 600
+    })
+    expect(root.text.split('\n')).toContain(`${uk.filters.button} — ${uk.settings.about.filters}`)
+    expect(root.buttons.flat().some((b) => b.data === `set:${CHAT}:flt`)).toBe(true)
   })
 })
 

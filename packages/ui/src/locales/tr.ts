@@ -124,7 +124,7 @@ export const tr: Locale = {
 
   writeFailed: '⚠️ Kaydedilmedi — tekrar dene.',
   hiddenName: (userId) => `kullanıcı ${userId}`,
-  panelForChat: (chatTitle) => `⚙️ Grup: <b>${chatTitle}</b>`,
+  panelForChat: (chatTitle) => `💬 Grup: <b>${chatTitle}</b>`,
 
   lang: {
     pickerTitle: 'Bir dil seç:',
@@ -623,20 +623,47 @@ export const tr: Locale = {
   settings: {
     openInPm: 'Ayarlar botla özel sohbette — düğmeye dokun.',
     openInPmButton: '⚙️ Ayarları aç',
-    title: '⚙️ <b>Anti-spam ayarları</b>',
+    title: '⚙️ <b>Ayarlar</b>',
+    groups: { protection: 'Koruma ve düzen', chat: 'Sohbet', log: 'Kayıt' },
+    about: {
+      antispam: 'bot spamı ve dolandırıcıları kendisi temizler',
+      filters: 'sohbette neyin yasak olduğu: diller, mesaj türleri, kelimeler',
+      warnings: 'cezadan önce kaç uyarı verileceği ve cezanın ne olacağı',
+      rules: '/rules komutunun gösterdiği metin',
+      welcome: 'botun yeni üyelere söylediği',
+      extras: '#kelime için hazır yanıtlar',
+      banan: 'şakacı susturma ve süresi',
+      language: 'botun bu sohbette yazdığı dil',
+      actions: 'botun sohbette ne yaptığı ve neden',
+      arrivals: 'son bir haftada kimlerin katıldığı'
+    },
+    antispamButton: '🛡 Anti-spam',
+    antispamTitle: '🛡 <b>Anti-spam</b>',
+    antispamIntro: 'Bot spamı kendisi siler ve dolandırıcıları engeller.',
+    antispamOff: 'Bot şu anda ne mesajları ne de yeni üyeleri denetliyor. Filtreler bu anahtardan bağımsız çalışır.',
     preset: 'Mod',
     presets: { soft: 'Yumuşak', standard: 'Standart', strict: 'Sıkı' },
-    captcha: 'Yeni gelenler için captcha',
-    voting: 'Topluluk oylaması',
+    captcha: 'Captcha',
+    voting: 'Oylama',
     enabled: 'Anti-spam',
-    banDatabase: 'Spam veritabanları',
-    quiet: 'Sessiz mod',
+    banDatabase: 'Spam listeleri',
+    quiet: 'Sessiz bildirimler',
+    hints: {
+      preset: 'botun harekete geçmek için ne kadar emin olması gerektiği. Yumuşak yalnızca bariz spama dokunur; Sıkı daha fazlasını yakalar ama daha sık yanılır.',
+      captcha: 'yeni gelen, bot olmadığını tek dokunuşla doğrular.',
+      voting: 'bot emin olmadığında sohbete sorar: spam mı, değil mi.',
+      banDatabase: 'bot her hesabı bilinen spamcıların ortak listeleriyle karşılaştırır.',
+      quiet: 'botun silinen spam hakkındaki bildirimleri sessiz gelir ve birkaç saniyede kendiliğinden kaybolur. Üyeler hiçbir şekilde kısıtlanmaz.'
+    },
     quietHint: '🤫 Botun emin olduğu işlemlerin bildirimleri sessiz ve düğmesiz gelir, 5 sn sonra silinir. Yaptığı her şey “🧾 Son işlemler” altında. Oylamalar ve emin olunmayan kararlar her zamanki gibi gösterilir.',
     rightsMissing: ({ deleteBlocked, senderBlocked }) => {
       const missing = [...(deleteBlocked ? ['"Mesajları sil"'] : []), ...(senderBlocked ? ['"Kullanıcıları engelle"'] : [])]
       return (missing.length > 1 ? '⚠️ Eksik yetkiler: ' : '⚠️ Eksik yetki: ') + missing.join(', ')
     },
-    banan: 'Banan süresi',
+    bananButton: '🍌 Banan',
+    bananTitle: '🍌 <b>Banan</b>',
+    bananHint: '/banan komutuyla şakacı bir susturma. Komutta süre verilmezse ne kadar süreceği burada belirlenir.',
+    languageButton: '🌐 Dil',
     language: 'Bu sohbette bot dili',
     languageSaved: 'Sohbet dili güncellendi',
     welcome: '👋 Karşılama',
@@ -648,9 +675,6 @@ export const tr: Locale = {
 
   filters: {
     button: '🧹 Filtreler',
-    summary: (scripts, locks) => scripts + locks === 0
-      ? 'Filtreler: kapalı'
-      : `Filtreler: diller ${scripts}, kilitler ${locks}`,
     title: '🧹 <b>Filtreler</b>',
     intro: 'Botun harfiyen uyguladığı sohbet kuralları: yasaklı yazı sistemi veya mesaj türü spam olmasa da silinir.',
     scriptsButton: (on) => `🔤 Diller${on > 0 ? ` (${on})` : ''}`,
@@ -734,7 +758,6 @@ export const tr: Locale = {
 
   warn: {
     settingsButton: '⚠️ Uyarılar',
-    summary: (limit, action) => `Uyarılar: ${limit} → ${action}`,
     title: '⚠️ <b>Uyarılar</b>',
     hint: 'Yönetici bir mesaja yanıt olarak /warn ile ya da /mod içindeki düğmeyle uyarır. Filtreler de yeni üyeleri uyarabilir. Uyarılar sınıra ulaşınca bot işlemi uygular ve sayacı sıfırlar. Her uyarı 30 gün sonra düşer.',
     limitLine: 'Sınır',
