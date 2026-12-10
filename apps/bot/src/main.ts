@@ -8899,7 +8899,7 @@ const wireCallbacks = (): void => {
             .then(() => true).catch(() => false)
           if (!ok) { await query.answer({ text: locale.writeFailed, alert: true }); return }
         } else if (action === 'priv') {
-          const cur = await store.getWelcome(chatId).catch(() => ({ private: false }))
+          const cur = await store.getWelcome(chatId).catch(() => ({ private: true }))
           const ok = await store.setWelcomePrivate(chatId, !cur.private)
             .then(() => true).catch(() => false)
           if (!ok) { await query.answer({ text: locale.writeFailed, alert: true }); return }

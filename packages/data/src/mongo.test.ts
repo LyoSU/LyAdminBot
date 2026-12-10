@@ -2818,3 +2818,28 @@ describe('copyTimes — when the copies of one message arrived', () => {
     })
   })
 })
+
+/**
+ * The greeting is private unless a chat says otherwise. The field was opt-in
+ * from 2026-11-08; on 2026-12-10 none of the 540 chats with a greeting had set
+ * it, so its absence was never a choice of the public one.
+ */
+describe('getWelcome — who sees the greeting', () => {
+  const read = async (welcome: Record<string, unknown> | undefined): Promise<boolean> => {
+    const store = {
+      groups: { findOne: async () => (welcome === undefined ? null : { settings: { welcome } }) }
+    } as unknown as MongoStore
+    return (await MongoStore.prototype.getWelcome.call(store, -100123)).private
+  }
+
+  it('is private where nobody ever chose', async () => {
+    expect(await read(undefined)).toBe(true)
+    expect(await read({ enable: true, texts: ['hi'] })).toBe(true)
+    expect(await read({ enable: true, private: null })).toBe(true)
+  })
+
+  it('keeps an explicit choice either way', async () => {
+    expect(await read({ enable: true, private: false })).toBe(false)
+    expect(await read({ enable: true, private: true })).toBe(true)
+  })
+})

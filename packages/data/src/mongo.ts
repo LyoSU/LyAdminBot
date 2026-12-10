@@ -1070,9 +1070,11 @@ export class MongoStore {
     const w = group?.settings?.welcome
     return {
       enable: w?.enable === true,
-      // Absent on every chat configured before 2026-11-08: those keep the
-      // public greeting they chose.
-      private: w?.private === true,
+      // Private unless a chat switched it off. The field dates from
+      // 2026-11-08 and was opt-in at first: by 2026-12-10 none of the 540
+      // chats with a greeting had set it, so "absent" was never a choice of
+      // the public greeting, only of not having opened the editor since.
+      private: w?.private !== false,
       texts: (w?.texts ?? []).filter((t): t is string => typeof t === 'string' && t.length > 0),
       gifs: (w?.gifs ?? []).filter((g): g is string => typeof g === 'string' && g.length > 0),
       timer: Number.isFinite(Number(w?.timer)) && Number(w?.timer) > 0 ? Number(w?.timer) : 60
