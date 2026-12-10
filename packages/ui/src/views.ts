@@ -311,10 +311,15 @@ export const arrivalSilent = (entry: ArrivalEntry): boolean =>
 
 /**
  * Who joined the chat this week, for its admins — the answer to "the bot does
- * nothing about newcomers until they post". Each row says whether the person
- * has written since and what the bot concluded; a ban button stands beside
- * every row still in the chat, and one more covers everybody still silent,
- * behind a confirmation.
+ * nothing about newcomers until they post". One row per person: when they
+ * came, whether they have written since, what the bot concluded. A row still
+ * in the chat is numbered and has a ban button of that number; one more button
+ * covers everybody still silent, behind a confirmation.
+ *
+ * Only rows that can be acted on are numbered, so the buttons count 1…k with
+ * no gaps; a person already gone leads with the ban sign instead. Until
+ * 2026-12-10 every row was numbered and took two lines, and the footer
+ * explained a warning sign whose meaning the row already spelled out.
  */
 export const chatArrivalsView = (
   locale: Locale,
@@ -338,30 +343,35 @@ export const chatArrivalsView = (
       ]]
     }
   }
-  const lines = [a.title, '']
-  shown.forEach((entry, i) => {
+  const bans: ButtonSpec[] = []
+  const rows = shown.map((entry) => {
     const who = escapeHtml(entry.userLabel ?? locale.hiddenName(entry.userId))
-    lines.push(`${i + 1}. ${entry.suspect ? '⚠️ ' : ''}<b>${who}</b>`)
     const ago = locale.ownRestrictions.ago(humanSpan(locale, Math.max(0, (options.now - entry.at.getTime()) / 1000)))
     const outcome = entry.outcome !== null && entry.outcome in a.outcomes
       ? a.outcomes[entry.outcome as keyof typeof a.outcomes]
       : null
-    const spoke = entry.messagesInChat === null ? null : entry.messagesInChat === 0 ? a.silent : a.spoke(entry.messagesInChat)
+    // Whether somebody already gone had written is no longer a thing to act on.
+    const spoke = entry.messagesInChat === null || !arrivalBannable(entry)
+      ? null
+      : entry.messagesInChat === 0 ? a.silent : a.spoke(entry.messagesInChat)
     const detail = [ago, ...(spoke ? [spoke] : []), ...(outcome ? [outcome] : []), ...(entry.suspect ? [a.suspect] : [])]
-    lines.push(`<i>${escapeHtml(detail.join(', '))}</i>`)
+      .map(escapeHtml).join(' · ')
+    if (!arrivalBannable(entry)) return `🚫 ${who} · ${detail}`
+    bans.push({ text: a.banButton(bans.length + 1), data: callbackData.settings(chatId, 'arr_ban', String(entry.userId)) })
+    return `${bans.length}. ${entry.suspect ? '⚠️ ' : ''}<b>${who}</b> · ${detail}`
   })
-  lines.push('', escapeHtml(a.footer))
 
-  const bans: ButtonSpec[] = shown.flatMap((entry, i) => arrivalBannable(entry)
-    ? [{ text: a.banButton(i + 1), data: callbackData.settings(chatId, 'arr_ban', String(entry.userId)) }]
-    : [])
   const buttons: ButtonSpec[][] = []
   for (let i = 0; i < bans.length; i += 5) buttons.push(bans.slice(i, i + 5))
   if (silent.length > 1) {
     buttons.push([{ text: a.banAllButton(silent.length), data: callbackData.settings(chatId, 'arr_all') }])
   }
   buttons.push(back)
-  return { text: lines.join('\n'), buttons }
+  return {
+    // The footer explains the numbered buttons, so it goes when there are none.
+    text: [a.title, '', ...rows, ...(bans.length > 0 ? ['', escapeHtml(a.footer)] : [])].join('\n'),
+    buttons
+  }
 }
 
 export interface ChatActionEntry {

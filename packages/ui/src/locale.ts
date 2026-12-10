@@ -85,6 +85,7 @@ export interface Locale {
       banned_by_admin: string
       gated: string
     }
+    /** What a numbered ban button does. Shown only while the list has one. */
     footer: string
     banButton: (index: number) => string
     banAllButton: (count: number) => string

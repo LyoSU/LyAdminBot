@@ -52,7 +52,7 @@ export const en: Locale = {
       banned_by_admin: 'banned by an admin',
       gated: 'being checked'
     },
-    footer: '⚠️ — joined alongside a spammer, with a similar profile. "🚫 N" bans member number N.',
+    footer: '"🚫 N" bans member number N.',
     banButton: (index) => `🚫 ${index}`,
     banAllButton: (count) => `🚫 Ban everyone still silent (${count})`,
     confirmAll: (count) => `Ban <b>${count}</b> ${count === 1 ? 'newcomer who has' : 'newcomers who have'} not written anything yet?`,

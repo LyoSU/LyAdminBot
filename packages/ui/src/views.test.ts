@@ -1717,6 +1717,40 @@ describe('chatArrivalsView — who joined this week, for the admins', () => {
     expect(view.text).toContain(uk.arrivals.spoke(4))
   })
 
+  it('is one row per person, and numbers only the rows that have a ban button', () => {
+    const view = chatArrivalsView(uk, -100, [
+      entry({ userId: 1, userLabel: 'A' }),
+      entry({ userId: 2, userLabel: 'B', removed: true, outcome: 'banned_on_record' }),
+      entry({ userId: 3, userLabel: 'C', messagesInChat: 4, suspect: true })
+    ], { now })
+    const ago = uk.ownRestrictions.ago('1год')
+    // Title, blank, three rows, blank, footer.
+    expect(view.text.split('\n').slice(2)).toEqual([
+      `1. <b>A</b> · ${ago} · ${uk.arrivals.silent}`,
+      `🚫 B · ${ago} · ${uk.arrivals.outcomes.banned_on_record}`,
+      `2. ⚠️ <b>C</b> · ${ago} · ${uk.arrivals.spoke(4)} · ${uk.arrivals.suspect}`,
+      '',
+      uk.arrivals.footer
+    ])
+    // The buttons count without a gap, and each carries the person, not the number.
+    expect(view.buttons.flat().filter((b) => b.data?.includes(':arr_ban:')))
+      .toEqual([
+        { text: uk.arrivals.banButton(1), data: 'set:-100:arr_ban:1' },
+        { text: uk.arrivals.banButton(2), data: 'set:-100:arr_ban:3' }
+      ])
+  })
+
+  it('drops the footer about ban buttons when nobody on the list can be banned', () => {
+    const view = chatArrivalsView(uk, -100, [entry({ removed: true, outcome: 'removed' })], { now })
+    expect(view.text).not.toContain(uk.arrivals.footer)
+    expect(data(view)).toEqual(['set:-100:root'])
+    for (const [code, locale] of Object.entries(LOCALES)) {
+      // The warning sign is spelled out in the row, so the footer no longer explains it.
+      expect(locale.arrivals.footer, code).not.toContain('⚠️')
+      expect(locale.arrivals.footer, code).toContain('🚫 N')
+    }
+  })
+
   it('offers "ban all silent" only when there are several, and asks before doing it', () => {
     const one = chatArrivalsView(uk, -100, [entry()], { now })
     expect(data(one)).not.toContain('set:-100:arr_all')

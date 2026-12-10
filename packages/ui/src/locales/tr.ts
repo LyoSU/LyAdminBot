@@ -48,7 +48,7 @@ export const tr: Locale = {
       banned_by_admin: 'yönetici yasakladı',
       gated: 'kontrol ediliyor'
     },
-    footer: '⚠️ — bir spamcıyla birlikte katıldı ve ona benziyor. "🚫 N", N numaralı kişiyi yasaklar.',
+    footer: '"🚫 N", N numaralı kişiyi yasaklar.',
     banButton: (index) => `🚫 ${index}`,
     banAllButton: (count) => `🚫 Hâlâ sessiz olan herkesi yasakla (${count})`,
     confirmAll: (count) => `Henüz hiçbir şey yazmamış <b>${count}</b> yeni üye yasaklansın mı?`,
