@@ -286,30 +286,31 @@ export const isFarmShapedProfile = (signals: readonly { name: string }[]): boole
   signals.some((s) => FARM_PICTURE_SIGNALS.has(s.name))
 
 /**
- * SHADOW ONLY. Would the farm hold apply if a chat's captcha switch were not
- * read as its answer about a hold? Nothing acts on this; the pipeline stamps it
- * into `meta` so the question can be priced before anybody decides it.
- *
- * ── the measurement, 2026-10-14 ──
- *
- * Over the 14 days before, 56 farm-shaped accounts on which every blocker but
- * `sender_not_participant` was `captcha_disabled` were only observed, almost
- * all of them in one chat. None later wrote a clean message and none was
- * reversed. 35 of the 56 wore a profile photo also found on other accounts
- * (`avatar_shared_with_accounts`); none of those wrote a clean message either.
- *
- * ── the open argument ──
+ * The farm hold where a chat has its captcha switched off: the row is
+ * farm-shaped, the sender is not a member, and nothing else blocks the
+ * question. Shadow from 2026-10-14, acted on from 2026-12-10 (`farmHoldVia`).
  *
  * `accountScreenUnasked` reads `captcha_disabled` as the chat declining the
  * question, and so the hold. Against that: where `sender_not_participant` is
  * also present the question could not have been delivered with the switch on,
- * so the switch decides nothing about whether it gets asked — only, by
- * inference, whether a hold is welcome. That inference is what this measures.
+ * so the switch decides nothing about whether it gets asked.
+ *
+ * ── the measurements ──
+ *
+ * 14 days to 2026-10-14: 56 such accounts only observed, almost all in one
+ * chat; none later wrote a clean message, none was reversed.
+ * 14 days to 2026-12-10, every stamped row: 54 rows, 40 accounts, one chat
+ * (23 watched on the profile alone, 14 cleared by a reading of the sentence,
+ * 17 watched on a shared photo). 36 of the 40 later removed by a person or by
+ * another stage, none became a regular, one answered not-spam about once and
+ * removed by an admin afterwards. Over the same days the live hold on
+ * `sender_not_participant` alone made 47 mutes with no not-spam answer.
  *
  * Returns which population the row belongs to (`shared_avatar` is the narrower
  * one, carrying the plural shared-photo signal), or null. Never non-null where
  * `accountScreenUnasked` already holds — `captcha_disabled` must be present —
- * and never without `sender_not_participant`.
+ * and never without `sender_not_participant`: a member in a captcha-off chat
+ * could have been asked, and the chat chose not to.
  */
 export const wouldHoldDespiteCaptchaOff = (
   blockers: readonly string[],
@@ -320,4 +321,20 @@ export const wouldHoldDespiteCaptchaOff = (
   if (!blockers.every((b) => b === 'sender_not_participant' || b === 'captcha_disabled')) return null
   if (!isFarmShapedProfile(signals)) return null
   return signals.some((s) => s.name === 'avatar_shared_with_accounts') ? 'shared_avatar' : 'farm'
+}
+
+/**
+ * Whether the farm hold applies to these blockers, and by which road:
+ * `network` is the refusal alone (`accountScreenUnasked`), `captcha_off` is the
+ * same refusal in a chat whose captcha is off (`wouldHoldDespiteCaptchaOff`).
+ * The caller checks the farm shape itself for `network`; `captcha_off` is never
+ * returned without it. Kept apart because one caller lets only `network` end
+ * in a timed ban without a ballot.
+ */
+export const farmHoldVia = (
+  blockers: readonly string[],
+  signals: readonly { name: string }[],
+): 'network' | 'captcha_off' | null => {
+  if (accountScreenUnasked(blockers) === 'hold') return 'network'
+  return wouldHoldDespiteCaptchaOff(blockers, signals) === null ? null : 'captcha_off'
 }

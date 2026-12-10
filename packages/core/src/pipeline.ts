@@ -24,7 +24,7 @@ import {
 } from './signals/user.js'
 import { profileHasCase } from './signals/account-verdict.js'
 import {
-  accountScreenUnasked, isFarmShapedProfile, wouldHoldDespiteCaptchaOff
+  farmHoldVia, isFarmShapedProfile, wouldHoldDespiteCaptchaOff
 } from './account-screen-policy.js'
 import { extractBioSignals } from './signals/bio.js'
 import { extractLinkedChannelSignals } from './signals/channel.js'
@@ -830,6 +830,14 @@ const evaluateCapped = async (
    *    `promo_in_message_link` = 3.0, over the 2.0 bar, and an admin undid it
    *    31 seconds later.
    */
+  /** Which population a hold in a captcha-off chat came from, for the audit. */
+  const stampHeldDespiteCaptchaOff = (
+    blockers: readonly string[], signals: readonly { name: string }[]
+  ): void => {
+    const population = wouldHoldDespiteCaptchaOff(blockers, signals)
+    if (population !== null) meta['heldDespiteCaptchaOff'] = population
+  }
+
   /**
    * The farm the floor below has no name for: the picture that is the advert,
    * or one sitting on a single other account, on a profile dressed days ago.
@@ -846,8 +854,10 @@ const evaluateCapped = async (
    * The abstain branch's conditions, not looser ones: the arithmetic has to
    * have reached the grey band and the profile has to have a case, so a score
    * of 0.13 with the same picture stays where the model left it. Only the
-   * network's refusal holds (`accountScreenUnasked`) — a member is not asked
-   * over a reading that cleared them, and a chat's own setting is its answer.
+   * network's refusal holds (`farmHoldVia`) — a member is not asked over a
+   * reading that cleared them. A chat's own setting is its answer for a member
+   * it could have asked; for a commenter it could not have asked the setting
+   * decides nothing, and the hold applies (2026-12-10).
    * No ballot, for that branch's reason: the profile did not buy one.
    */
   const holdUnnamedFarm = (verdict: Verdict, score: number): Verdict => {
@@ -855,14 +865,11 @@ const evaluateCapped = async (
     const grey = (PRESET_THRESHOLDS[input.policy.preset] ?? PRESET_THRESHOLDS.standard).grey
     if (score < grey) return verdict
     const blockers = captchaBlockers(policyInputFor(score, verdict.signals))
-    if (accountScreenUnasked(blockers) !== 'hold') {
-      // Shadow, 2026-10-14: the same question as the abstain branch's stamp —
-      // would this hold if a chat's captcha switch were not its answer? The
-      // verdict is returned untouched either way.
-      const captchaOffHold = wouldHoldDespiteCaptchaOff(blockers, verdict.signals)
-      if (captchaOffHold !== null) meta['shadowHoldCaptchaOff'] = captchaOffHold
-      return verdict
-    }
+    // A captcha-off chat holds too where the sender is not a member: shadow
+    // from 2026-10-14, acted on from 2026-12-10 (`wouldHoldDespiteCaptchaOff`).
+    const via = farmHoldVia(blockers, verdict.signals)
+    if (via === null) return verdict
+    if (via === 'captcha_off') stampHeldDespiteCaptchaOff(blockers, verdict.signals)
     meta['flooredFarmShape'] = true
     meta['captchaBlockedBy'] = blockers.join(',')
     return {
@@ -932,7 +939,9 @@ const evaluateCapped = async (
      * be asked inside, and the sentence goes with it the way it does under
      * every mute. The ballot is kept: it is the only road to a lasting removal.
      */
-    if (isFarmShapedProfile(verdict.signals) && accountScreenUnasked(blockers) === 'hold') {
+    const floorVia = isFarmShapedProfile(verdict.signals) ? farmHoldVia(blockers, verdict.signals) : null
+    if (floorVia !== null) {
+      if (floorVia === 'captcha_off') stampHeldDespiteCaptchaOff(blockers, verdict.signals)
       /**
        * Where nobody can be asked, the hold used to end in a ballot, and
        * ballots on this reason are answered spam 230 to 5 (97.9 %, 30 days to
@@ -950,7 +959,10 @@ const evaluateCapped = async (
        * is built by the floor from the score's facts, and keys on the reason
        * code the pipeline records.
        */
-      if (mayResolveWithoutVote({ ...verdict, reasonCode: 'shared_profile_photo' })) {
+      // Only on the network's refusal alone. A chat with its captcha off gets
+      // the hour and the ballot: its switch is not read as a no to the hold,
+      // and it is not read as a yes to a ban nobody voted on either.
+      if (floorVia === 'network' && mayResolveWithoutVote({ ...verdict, reasonCode: 'shared_profile_photo' })) {
         meta['voteSkipped'] = 'shared_profile_photo'
         return {
           ...verdict,
@@ -968,10 +980,6 @@ const evaluateCapped = async (
         reasonCode: 'shared_profile_photo'
       }
     }
-    // Shadow, 2026-10-14: the floor's hold is gated by the same blocker
-    // reading, so the same stamp; it is always `shared_avatar` here. Stamp only.
-    const captchaOffHold = wouldHoldDespiteCaptchaOff(blockers, verdict.signals)
-    if (captchaOffHold !== null) meta['shadowHoldCaptchaOff'] = captchaOffHold
     const gate = blockers.length === 0
     return {
       ...verdict,
@@ -2258,12 +2266,13 @@ const evaluateCapped = async (
      * whole of their stay: 46 of the fortnight's 60 human reports were this.
      *
      * So the same hold a report already buys on the same blocker, and only on
-     * that blocker (`accountScreenUnasked`): a network fact holds, a chat's own
-     * setting is the chat's answer. An hour, the message with it, an admin's
+     * that blocker (`farmHoldVia`): a network fact holds, and a chat's captcha
+     * switch does not unmake it for a sender it could not have asked. An hour, the message with it, an admin's
      * tap to undo, and no ballot — the argument above against one stands.
      */
-    if (deserved && hasCase && isFarmShapedProfile(signals) &&
-      accountScreenUnasked(blockers) === 'hold') {
+    const abstainVia = isFarmShapedProfile(signals) ? farmHoldVia(blockers, signals) : null
+    if (deserved && hasCase && abstainVia !== null) {
+      if (abstainVia === 'captcha_off') stampHeldDespiteCaptchaOff(blockers, signals)
       meta['scorePSpam'] = Number(shaped.pSpam.toFixed(4))
       return finalize(
         {
@@ -2279,14 +2288,6 @@ const evaluateCapped = async (
     }
 
     if (deserved && hasCase && blockers.length > 0) {
-      /**
-       * Shadow, 2026-10-14: the hold above with `captcha_disabled` not read as
-       * the chat's answer (`wouldHoldDespiteCaptchaOff`). 56 farm-shaped
-       * accounts observed here in 14 days, 0 later clean, 0 reversed. Stamp
-       * only; the row below is unchanged.
-       */
-      const captchaOffHold = wouldHoldDespiteCaptchaOff(blockers, signals)
-      if (captchaOffHold !== null) meta['shadowHoldCaptchaOff'] = captchaOffHold
       return finalize(
         {
           pSpam: shaped.pSpam,

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
 import {
   accountScreenAllowed, accountScreenRemoves, accountScreenUnasked, hardVerdictSourceOf,
-  wouldHoldDespiteCaptchaOff
+  farmHoldVia, wouldHoldDespiteCaptchaOff
 } from './account-screen-policy.js'
 
 const chat = (over: Partial<Parameters<typeof accountScreenAllowed>[1]> = {}) => ({
@@ -238,8 +238,8 @@ describe('accountScreenUnasked', () => {
 })
 
 /**
- * Shadow only (2026-10-14): which rows the farm hold would reach if a chat's
- * captcha switch were not read as its answer about a hold.
+ * Which rows the farm hold reaches in a chat whose captcha is off. Shadow from
+ * 2026-10-14, acted on from 2026-12-10.
  */
 describe('wouldHoldDespiteCaptchaOff', () => {
   const sig = (...names: string[]) => names.map((name) => ({ name }))
@@ -304,6 +304,16 @@ describe('wouldHoldDespiteCaptchaOff', () => {
       if (got !== null) {
         expect(got).toBe(names.has('avatar_shared_with_accounts') ? 'shared_avatar' : 'farm')
       }
+    }))
+  })
+
+  it('farmHoldVia: the network alone, the captcha-off road, or nothing', () => {
+    fc.assert(fc.property(blockerArb, signalArb, (blockers, signals) => {
+      const via = farmHoldVia(blockers, signals)
+      if (accountScreenUnasked(blockers) === 'hold') expect(via).toBe('network')
+      else expect(via).toBe(wouldHoldDespiteCaptchaOff(blockers, signals) === null ? null : 'captcha_off')
+      // No road without the network's refusal: a member is never held here.
+      if (!blockers.includes('sender_not_participant')) expect(via).toBeNull()
     }))
   })
 })

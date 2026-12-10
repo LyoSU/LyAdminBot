@@ -327,14 +327,20 @@ describe('evaluateMessage — a clean reading does not unfind a farm', () => {
       expect(v.action).toBe('none')
     })
 
-    it('a chat that switched the captcha off did not ask for a mute instead', async () => {
-      const v = await evaluateMessage(makeInput({
+    it('a captcha switched off does not excuse a commenter the chat could not have asked', async () => {
+      const over = {
         msg: sentence,
-        user: farmShaped,
         policy: { captchaEnabled: false },
         enrichment: { avatarBase64: 'AAAA', personalChannelId: 42 }
-      }), { moderation: suggestive, llm: cleared })
-      expect(v.action).toBe('none')
+      }
+      const ports = { moderation: suggestive, llm: cleared }
+      const outsider = await evaluateMessage(makeInput({ ...over, user: farmShaped }), ports)
+      expect(outsider.action).toBe('mute')
+      expect(outsider.reasonCode).toBe('profile_farm_unreachable')
+      expect(outsider.meta['heldDespiteCaptchaOff']).toBe('farm')
+      // A member could have been asked, and the chat chose not to ask.
+      const member = await evaluateMessage(makeInput({ ...over, user: { ...farmShaped, isParticipant: true } }), ports)
+      expect(member.action).toBe('none')
     })
 
     it('a picture set long ago is not the shape', async () => {
@@ -3340,14 +3346,17 @@ describe('evaluateMessage — content-confirmation cap (2026-07-30 FP)', () => {
       expect(v.action).toBe('captcha')
     })
 
-    it('a chat that switched the captcha off did not ask for a mute instead', async () => {
-      const v = await evaluateMessage(makeInput({
+    it('a captcha switched off does not excuse a commenter the chat could not have asked', async () => {
+      const over = {
         msg: { text: 'вот так вот' },
-        user: farmShaped,
         policy: { captchaEnabled: false },
         enrichment: { avatarBase64: 'AAAA', personalChannelId: 42 }
-      }), suggestive)
-      expect(v.action).toBe('observe')
+      }
+      const outsider = await evaluateMessage(makeInput({ ...over, user: farmShaped }), suggestive)
+      expect(outsider.action).toBe('mute')
+      expect(outsider.reasonCode).toBe('profile_farm_unreachable')
+      const member = await evaluateMessage(makeInput({ ...over, user: { ...farmShaped, isParticipant: true } }), suggestive)
+      expect(member.action).toBe('observe')
     })
 
     it('a fresh picture that advertises nothing is only watched', async () => {
@@ -4952,16 +4961,16 @@ describe('softVoiceHoldShadow', () => {
 })
 
 /**
- * Shadow, 2026-10-14: the farm hold with a chat's captcha switch not read as
- * its answer. Over the 14 days before, 56 farm-shaped accounts whose blockers
- * were exactly `captcha_disabled` + `sender_not_participant` were only
- * observed, 0 later clean, 0 reversed; 35 of them wore a shared photo.
+ * The farm hold with a chat's captcha switch not read as its answer. Shadow
+ * from 2026-10-14 (56 farm-shaped accounts in 14 days whose blockers were
+ * exactly `captcha_disabled` + `sender_not_participant`, 0 later clean, 0
+ * reversed), acted on from 2026-12-10.
  *
- * The stamp must change nothing. Each case compares against a twin that
- * differs only in the account being a member: the switch is then the only
- * blocker, nothing would hold, and the verdict must be the same one.
+ * Each case has a twin that differs only in the account being a member: the
+ * switch is then the only blocker, the chat could have asked and did not, and
+ * nothing holds.
  */
-describe('evaluateMessage — shadow: a hold the captcha switch declined', () => {
+describe('evaluateMessage — the farm hold in a chat with its captcha off', () => {
   const farmPort: PipelinePorts['profileMedia'] = {
     seen: async () => ({ otherAccounts: 17, sampleUserIds: [11, 22] })
   }
@@ -4974,11 +4983,6 @@ describe('evaluateMessage — shadow: a hold the captcha switch declined', () =>
   const farmShaped = {
     ...newcomer, isParticipant: false, avatars: { count: 1, latestSetDaysAgo: 2 }
   }
-  const decision = (v: { action: unknown, needsVote: unknown, pSpam: unknown,
-    reasonCode: unknown, banDurationSeconds: unknown }) => ({
-    action: v.action, needsVote: v.needsVote, pSpam: v.pSpam,
-    reasonCode: v.reasonCode, banDurationSeconds: v.banDurationSeconds
-  })
   const twin = async (
     over: NonNullable<Parameters<typeof makeInput>[0]>, ports: Partial<PipelinePorts>
   ) => {
@@ -4988,7 +4992,7 @@ describe('evaluateMessage — shadow: a hold the captcha switch declined', () =>
     return { stamped, member }
   }
 
-  it('stamps the abstain row, and the row is the one it was', async () => {
+  it('holds the abstain row where the chat has its captcha off', async () => {
     const { stamped, member } = await twin({
       msg: { text: 'вот так вот' },
       user: farmShaped,
@@ -4996,13 +5000,15 @@ describe('evaluateMessage — shadow: a hold the captcha switch declined', () =>
       enrichment: { avatarBase64: 'AAAA', personalChannelId: 42 }
     }, { moderation: suggestive })
 
-    expect(stamped.meta['shadowHoldCaptchaOff']).toBe('farm')
+    expect(stamped.meta['heldDespiteCaptchaOff']).toBe('farm')
     expect(stamped.meta['captchaBlockedBy']).toBe('captcha_disabled,sender_not_participant')
-    expect(stamped.action).toBe('observe')
+    expect(stamped.action).toBe('mute')
     expect(stamped.needsVote).toBe(false)
-    expect(stamped.reasonCode).toBe('low_information_profile_unreachable')
-    expect(member.meta['shadowHoldCaptchaOff']).toBeUndefined()
-    expect(decision(stamped)).toEqual(decision(member))
+    expect(stamped.reasonCode).toBe('profile_farm_unreachable')
+    // A member of the same chat could have been asked and the chat chose not to.
+    expect(member.meta['heldDespiteCaptchaOff']).toBeUndefined()
+    expect(member.action).toBe('observe')
+    expect(member.reasonCode).toBe('low_information_profile_unreachable')
   })
 
   it('names the shared-photo population on the abstain row', async () => {
@@ -5014,13 +5020,13 @@ describe('evaluateMessage — shadow: a hold the captcha switch declined', () =>
     }, { profileMedia: farmPort })
 
     expect(stamped.signals.map((s) => s.name)).toContain('avatar_shared_with_accounts')
-    expect(stamped.meta['shadowHoldCaptchaOff']).toBe('shared_avatar')
-    expect(stamped.reasonCode).toBe('low_information_profile_unreachable')
-    expect(stamped.action).toBe('observe')
-    expect(decision(stamped)).toEqual(decision(member))
+    expect(stamped.meta['heldDespiteCaptchaOff']).toBe('shared_avatar')
+    expect(stamped.reasonCode).toBe('profile_farm_unreachable')
+    expect(stamped.action).toBe('mute')
+    expect(member.action).toBe('observe')
   })
 
-  it('stamps the cleared-sentence farm, which stays cleared', async () => {
+  it('holds the cleared-sentence farm; the member stays cleared', async () => {
     const { stamped, member } = await twin({
       msg: { text: 'Дуже цікава думка, дякую авторові за такий розбір' },
       user: farmShaped,
@@ -5028,13 +5034,16 @@ describe('evaluateMessage — shadow: a hold the captcha switch declined', () =>
       enrichment: { avatarBase64: 'AAAA', personalChannelId: 42 }
     }, { moderation: suggestive, llm: cleared })
 
-    expect(stamped.meta['shadowHoldCaptchaOff']).toBe('farm')
-    expect(stamped.meta['flooredFarmShape']).toBeUndefined()
-    expect(stamped.action).toBe('none')
-    expect(decision(stamped)).toEqual(decision(member))
+    expect(stamped.meta['heldDespiteCaptchaOff']).toBe('farm')
+    expect(stamped.meta['flooredFarmShape']).toBe(true)
+    expect(stamped.action).toBe('mute')
+    expect(stamped.needsVote).toBe(false)
+    expect(stamped.reasonCode).toBe('profile_farm_unreachable')
+    expect(member.meta['flooredFarmShape']).toBeUndefined()
+    expect(member.action).toBe('none')
   })
 
-  it('stamps the shared-photo floor, which stays a watch and a ballot', async () => {
+  it('holds the shared-photo floor for the hour with a ballot, never the unvoted ban', async () => {
     const { stamped, member } = await twin({
       msg: { text: 'Увімкніть людність під час війни' },
       user: farmShaped,
@@ -5042,11 +5051,13 @@ describe('evaluateMessage — shadow: a hold the captcha switch declined', () =>
       enrichment: { avatarDhash: 'ff00ff00ff00ff00' }
     }, { profileMedia: farmPort, llm: cleared })
 
-    expect(stamped.meta['shadowHoldCaptchaOff']).toBe('shared_avatar')
-    expect(stamped.action).toBe('observe')
+    expect(stamped.meta['heldDespiteCaptchaOff']).toBe('shared_avatar')
+    expect(stamped.action).toBe('mute')
     expect(stamped.needsVote).toBe(true)
+    expect(stamped.meta['voteSkipped']).toBeUndefined()
     expect(stamped.reasonCode).toBe('shared_profile_photo')
-    expect(decision(stamped)).toEqual(decision(member))
+    expect(member.action).toBe('observe')
+    expect(member.needsVote).toBe(true)
   })
 
   it('stays off the rows the live hold already takes', async () => {
@@ -5057,7 +5068,7 @@ describe('evaluateMessage — shadow: a hold the captcha switch declined', () =>
       enrichment: { avatarBase64: 'AAAA', personalChannelId: 42 }
     }), { moderation: suggestive })
     expect(v.reasonCode).toBe('profile_farm_unreachable')
-    expect(v.meta['shadowHoldCaptchaOff']).toBeUndefined()
+    expect(v.meta['heldDespiteCaptchaOff']).toBeUndefined()
   })
 
   it('stays off a picture set long ago', async () => {
@@ -5068,7 +5079,7 @@ describe('evaluateMessage — shadow: a hold the captcha switch declined', () =>
       enrichment: { avatarBase64: 'AAAA', personalChannelId: 42 }
     }), { moderation: suggestive })
     expect(v.reasonCode).toBe('low_information_profile_unreachable')
-    expect(v.meta['shadowHoldCaptchaOff']).toBeUndefined()
+    expect(v.meta['heldDespiteCaptchaOff']).toBeUndefined()
   })
 })
 
