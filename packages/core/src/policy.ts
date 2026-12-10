@@ -255,9 +255,16 @@ export const ASK_BEFORE_KICK_REASON_CODES: ReadonlySet<string> = new Set([
  *
  * Six senders in a fortnight is what this is set on, which is why the bar is
  * a fifth message and the act it restores is never heavier than a mute.
+ *
+ * The window was one hour. Production 2026-12-10: one account posted the same
+ * advert 7 times in 8 hours, never more than three inside an hour, and the
+ * votes on it expired short of a quorum. Replayed over 14 days of capped
+ * deletes (760 messages, 542 sender-chat pairs) at the same bar: 1 h reaches
+ * 6 senders, 3 h 7, 6 h 8, and 12 h and 24 h the same 8, none of them answered
+ * not-spam about inside the window. Six hours is where it stops growing.
  */
 export const PERSISTENT_ASK_MIN_PRIOR = 4
-export const PERSISTENT_ASK_WINDOW_MS = 60 * 60 * 1000
+export const PERSISTENT_ASK_WINDOW_MS = 6 * 60 * 60 * 1000
 
 /**
  * Reasons on which a chat's own past answers decide whether a message waits for
