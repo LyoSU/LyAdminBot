@@ -5422,3 +5422,76 @@ describe('evaluateMessage — reasons people confirm act without a vote (2026-10
     expect(v.meta['voteSkipped']).toBeUndefined()
   })
 })
+
+describe('2026-12-12 review: ceilings that pointed the wrong way', () => {
+  it('a frozen v1 trusted label does not cap the ban once Telegram flags the account', async () => {
+    const v = await evaluateMessage(makeInput({
+      user: {
+        ...newcomer,
+        reputationStatus: 'trusted',
+        flags: { scam: true, fake: false, restricted: false, verified: false, premium: false, bot: false }
+      }
+    }), {})
+    expect(v.action).toBe('ban')
+  })
+
+  it('a window `flood` at low confidence does not captcha-mute either', async () => {
+    const ports: PipelinePorts = {
+      session: {
+        append: async () => ({ combinedText: 'ок\nда\nугу\n+\nну от', count: 5 }),
+        reset: async () => { /* noop */ }
+      },
+      llm: {
+        classify: async () => ({ pSpam: 0.5, reasonCode: 'flood', evidence: null, cached: false })
+      }
+    }
+    const v = await evaluateMessage(makeInput({
+      msg: { text: 'ну от' },
+      user: newcomer,
+      policy: { captchaEnabled: true, votingEnabled: true }
+    }), ports)
+    expect(v.decidedBy).toBe('session')
+    expect(v.action).not.toBe('captcha')
+    expect(v.requireCaptcha).toBe(false)
+    expect(isEnforcementAction(v.action)).toBe(false)
+  })
+
+  it('a classifier outage puts a grey message to the chat even when no captcha may be asked', async () => {
+    const v = await evaluateMessage(makeInput({
+      msg: {
+        text: 'Хочеш заробляти на криптовалюті? Звертайся',
+        urls: [{ visible: 'https://crypto.example', target: 'https://crypto.example', hidden: false }]
+      },
+      user: { messagesInChat: 5, messagesGlobal: 20, localAgeDays: 30, predictedAgeDays: 400 },
+      policy: { captchaEnabled: true, votingEnabled: true }
+    }), { llm: { classify: async () => null } })
+    // Not newish, so the grey band may not ask a captcha and returns `observe`.
+    expect(v.action).toBe('observe')
+    expect(v.needsVote).toBe(true)
+    expect(v.reasonCode).toBe('llm_unavailable_grey_zone')
+  })
+})
+
+describe('2026-12-12 review: an admin\'s own rule', () => {
+  it('a custom DENY reads the sender\'s standing: a network regular new here is not banned', async () => {
+    const v = await evaluateMessage(makeInput({
+      msg: { text: 'Продам казино акаунти дешево' },
+      user: { messagesInChat: 1, messagesGlobal: 60, localAgeDays: 3, predictedAgeDays: 2000 },
+      policy: { customRules: ['DENY: казино'] }
+    }), {})
+    expect(v.decidedBy).toBe('custom_rule')
+    expect(v.action).not.toBe('ban')
+    expect(v.action).not.toBe('none')
+  })
+
+  it('a guest bot with standing is not held over a custom DENY', async () => {
+    const v = await evaluateMessage(makeInput({
+      msg: { text: 'Продам казино акаунти дешево', guestBot: { botId: 777, botUsername: null, callerId: 4242 } },
+      user: { messagesInChat: 500, messagesGlobal: 900 },
+      policy: { customRules: ['DENY: казино'] }
+    }), {})
+    expect(v.decidedBy).toBe('custom_rule')
+    expect(v.meta['heldBotStanding']).toBeUndefined()
+    expect(isEnforcementAction(v.action)).toBe(true)
+  })
+})

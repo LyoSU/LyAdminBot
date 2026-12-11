@@ -368,9 +368,15 @@ const isNewish = (input: EvaluationInput): boolean => {
     (tenure !== null && tenure <= ESTABLISHED_MIN_TENURE_DAYS)
 }
 
+/**
+ * The v1 `trusted` label excuses only while nothing current accuses — the same
+ * condition `trusted_reputation` is raised under (`signals/user.ts`). Until
+ * 2026-12-12 this read the label alone, so a frozen v1 account that later got a
+ * scam flag or an external ban still had its ban capped at a delete.
+ */
 const isTrusted = (input: EvaluationInput): boolean =>
   input.policy.trustedUserIds.includes(input.user.id) ||
-  input.user.reputationStatus === 'trusted'
+  (input.user.reputationStatus === 'trusted' && !hasHardAccountVerdict(input.user))
 
 /**
  * Established-regular fast path. Posting enough — either in THIS chat or across
@@ -697,8 +703,12 @@ const evaluateCapped = async (
      * Not held when the message itself would license removing anybody, the bar
      * the regular's exit already stood down for.
      */
+    // Never over an admin's own rule: a chat filter or a custom DENY is the
+    // chat's decision about the message, not the classifier's guess about it,
+    // and binds every sender but admins (see stage 0).
+    const adminsOwnRule = draft.decidedBy === 'chat_filter' || draft.decidedBy === 'custom_rule'
     const heldOnBotStanding = guestBotHadStanding() && isEnforcementAction(asked.action) &&
-      !mayRemoveSender(signals)
+      !adminsOwnRule && !mayRemoveSender(signals)
     if (heldOnBotStanding) {
       if (meta['cappedFrom'] === undefined) meta['cappedFrom'] = asked.action
       meta['heldBotStanding'] = draft.reasonCode
@@ -1374,13 +1384,17 @@ const evaluateCapped = async (
    */
   const capWindowFlood = (verdict: Verdict): Verdict => {
     if (verdict.reasonCode !== 'flood') return verdict
-    if (!isEnforcementAction(verdict.action)) return verdict
+    // A captcha is a mute until answered, so it is held with the rest: before
+    // 2026-12-12 `flood` at 0.5 still muted a newcomer behind a captcha while
+    // `flood` at 0.96 was held to a vote — the weaker finding acted harder.
+    if (!isEnforcementAction(verdict.action) && verdict.action !== 'captcha') return verdict
     if (meta['cappedFrom'] === undefined) meta['cappedFrom'] = verdict.action
     meta['cappedRestated'] = true
     return {
       ...verdict,
       action: 'observe' as VerdictAction,
       needsVote: input.policy.votingEnabled,
+      requireCaptcha: false,
       banDurationSeconds: null
     }
   }
@@ -1477,7 +1491,10 @@ const evaluateCapped = async (
         reasonCode: 'custom_deny',
         reasonEvidence: rule.pattern
       },
-      []
+      // The sender's own signals, so the ladder sees their standing: with none,
+      // a network regular new to this chat was banned for 30 days on a house
+      // word where the ban shield would have muted them (2026-12-12 review).
+      [...messageSignals, ...extractUserSignals(input.user)]
     )
   }
 
@@ -2782,7 +2799,12 @@ const evaluateCapped = async (
   // exactly that — nothing reads the code afterwards — so the message is put
   // to the chat, the one reader still available (2026-09-23 review). At the
   // classifier's usual ~25 live calls an hour, an outage costs as many ballots.
-  if (llmNeededButUnavailable && verdict.action === 'none') {
+  // An `observe` that asks nobody is the same silence: the grey band returns it
+  // whenever a captcha is blocked (captcha off, or the sender is not newish),
+  // and until 2026-12-12 that case slipped past this check.
+  const passesSilently = verdict.action === 'none' ||
+    (verdict.action === 'observe' && !verdict.needsVote)
+  if (llmNeededButUnavailable && passesSilently) {
     return {
       ...verdict,
       action: 'observe' as VerdictAction,
