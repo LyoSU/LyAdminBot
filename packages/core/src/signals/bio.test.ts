@@ -101,3 +101,23 @@ describe('extractBioSignals', () => {
       .toHaveLength(1)
   })
 })
+
+describe('2026-12-12 review: strongest reading, real links only', () => {
+  it('takes the strongest finding across bio and Business texts', () => {
+    expect(extractBioSignals('example.com', ['t.me/+abcdefghij']).map((s) => s.name))
+      .toEqual(['private_invite_in_bio'])
+  })
+
+  it('reads a phone beside a website as a contact', () => {
+    expect(names('example.com, тел +380 67 123 45 67')).toEqual(['contact_in_bio'])
+  })
+
+  it('does not read a date or a version as a website', () => {
+    expect(names('Народився 12.09.1990')).toEqual([])
+    expect(names('dev, v1.2')).toEqual([])
+  })
+
+  it('reads a phone written with dots as a contact, not a website', () => {
+    expect(names('тел 067.123.45.67')).toEqual(['contact_in_bio'])
+  })
+})

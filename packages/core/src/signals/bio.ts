@@ -14,7 +14,8 @@
  */
 import type { Signal } from '../types.js'
 import { truncate } from '../text/normalize.js'
-import { classifyUrl, URL_TOKEN_REGEX, PROMO_URL_KINDS } from './urls.js'
+import { classifyUrl, isLinkToken, URL_TOKEN_REGEX, PROMO_URL_KINDS } from './urls.js'
+import { SIGNAL_WEIGHTS } from './registry.js'
 import { hasPhoneNumber, CASHTAG_REGEX } from './message.js'
 
 /**
@@ -29,6 +30,23 @@ import { hasPhoneNumber, CASHTAG_REGEX } from './message.js'
 export const BIO_PROMO_SIGNALS: ReadonlySet<Signal['name']> = new Set([
   'promo_in_bio', 'private_invite_in_bio', 'contact_in_bio'
 ])
+
+/**
+ * The links in a self-description, classified. A token is kept only when it is
+ * really a link (`isLinkToken`): a birth date or a dotted phone is not a website.
+ */
+const linkTokens = (text: string): { token: string; kind: ReturnType<typeof classifyUrl>['kind'] }[] =>
+  (text.match(URL_TOKEN_REGEX) ?? [])
+    .filter(isLinkToken)
+    .map((token) => ({ token, kind: classifyUrl(token).kind }))
+
+/** The weightier of two readings; the earlier one on a tie. */
+const stronger = (a: BioPromo | null, b: BioPromo | null): BioPromo | null => {
+  if (!a) return b
+  if (!b) return a
+  return (SIGNAL_WEIGHTS[b.name as keyof typeof SIGNAL_WEIGHTS] ?? 0) >
+    (SIGNAL_WEIGHTS[a.name as keyof typeof SIGNAL_WEIGHTS] ?? 0) ? b : a
+}
 
 /** What a self-description advertises, named by the signal it raises. */
 interface BioPromo {
@@ -48,8 +66,7 @@ interface BioPromo {
  * computed.
  */
 const promoIn = (text: string): BioPromo | null => {
-  const urls = (text.match(URL_TOKEN_REGEX) ?? [])
-    .map((token) => ({ token, kind: classifyUrl(token).kind }))
+  const urls = linkTokens(text)
 
   // Strongest reading of the profile wins: a bio holding both an invite and a
   // website is advertising the invite, whichever was typed first.
@@ -57,13 +74,16 @@ const promoIn = (text: string): BioPromo | null => {
   if (invite) return { name: 'private_invite_in_bio', what: invite.token }
 
   const promoUrl = urls.find((u) => PROMO_URL_KINDS.has(u.kind))
-  if (promoUrl) return { name: 'promo_in_bio', what: promoUrl.token }
+  const link: BioPromo | null = promoUrl ? { name: 'promo_in_bio', what: promoUrl.token } : null
 
+  // A number to call outweighs a plain website (1.2 against 0.3), so it is read
+  // even when a site came first — the same strongest-reading rule as above.
   // A link that is not promo (a `t.me/c/…` message link) still reaches here
   // with its ids in the text — see `withoutUrls`.
-  if (hasPhoneNumber(text)) return { name: 'contact_in_bio', what: 'phone number' }
-  if (CASHTAG_REGEX.test(text)) return { name: 'contact_in_bio', what: 'cashtag' }
-  return null
+  const contact: BioPromo | null = hasPhoneNumber(text)
+    ? { name: 'contact_in_bio', what: 'phone number' }
+    : CASHTAG_REGEX.test(text) ? { name: 'contact_in_bio', what: 'cashtag' } : null
+  return stronger(link, contact)
 }
 
 /**
@@ -79,8 +99,7 @@ const promoIn = (text: string): BioPromo | null => {
  * first.
  */
 export const channelPromoIn = (text: string): BioPromo | null => {
-  const urls = (text.match(URL_TOKEN_REGEX) ?? [])
-    .map((token) => ({ token, kind: classifyUrl(token).kind }))
+  const urls = linkTokens(text)
   const invite = urls.find((u) => u.kind === 'private_invite')
   if (invite) return { name: 'private_invite_in_bio', what: invite.token }
   const hidden = urls.find((u) => u.kind !== 'external' && PROMO_URL_KINDS.has(u.kind))
@@ -108,11 +127,13 @@ export const extractBioSignals = (
       .map((text) => ({ source: 'business', text }))
   ]
 
+  // One profile advertised in three fields is still one profile, so one signal —
+  // but the strongest reading across them, not the first: an invite in the
+  // Business intro outweighs a website in the bio.
+  let best: (BioPromo & { source: string }) | null = null
   for (const { source, text } of fields) {
     const found = promoIn(text)
-    // One profile advertised in three fields is still one profile: the first
-    // hit names the signal and the rest would only double-count it.
-    if (found) return [{ name: found.name, evidence: truncate(`${source}: ${found.what}`, 80) }]
+    if (found && stronger(best, found) === found) best = { ...found, source }
   }
-  return []
+  return best ? [{ name: best.name, evidence: truncate(`${best.source}: ${best.what}`, 80) }] : []
 }

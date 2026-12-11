@@ -110,10 +110,17 @@ const prose = (text: string): string => text
   .replace(/https?:\/\/\S+|\b(?:www\.|t\.me\/)\S+/gi, ' ')
   .replace(/@\w+/g, ' ')
 
-/** Letters per script, ignoring digits, punctuation, emoji and whitespace. */
+/**
+ * Letters per script, ignoring digits, punctuation, emoji and whitespace.
+ *
+ * Digits by general category, not by script: `\p{Script=Devanagari}` also
+ * matches `०–९`, and until 2026-12-12 a bare `२०२६` (a year) counted as four
+ * Devanagari letters — enough on its own for a script filter to act.
+ */
 const scriptCounts = (raw: string): Map<ScriptName, number> => {
   const counts = new Map<ScriptName, number>()
   for (const ch of prose(raw)) {
+    if (/\p{Nd}/u.test(ch)) continue
     const script = scriptOf(ch)
     if (script === null) continue
     counts.set(script, (counts.get(script) ?? 0) + 1)

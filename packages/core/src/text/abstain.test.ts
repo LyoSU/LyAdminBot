@@ -200,6 +200,17 @@ describe('shouldAbstain — a trailing handle from a stranger is a pointer', () 
     )).toBe(true)
   })
 
+  test('a reply to oneself is not addressing anybody', () => {
+    expect(shouldAbstain(
+      msg({
+        text: 'Заробіток @workoffers',
+        mentions: ['workoffers'],
+        replyTo: { authorId: 1, isSelf: true, ageSeconds: 30, textPreview: null }
+      }),
+      stranger
+    )).toBe(false)
+  })
+
   test('a bot command carries its target, it does not point at it', () => {
     expect(shouldAbstain(msg({ text: '/start@MissRose_bot botstart', mentions: ['MissRose_bot'] }), stranger))
       .toBe(true)

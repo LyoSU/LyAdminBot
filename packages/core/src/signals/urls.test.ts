@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyUrl, trimUrlPunctuation, strongestTelegramLink } from './urls.js'
+import { classifyUrl, isLinkToken, sameDestination, trimUrlPunctuation, strongestTelegramLink } from './urls.js'
 
 describe('classifyUrl', () => {
   it('classifies private invite links', () => {
@@ -108,5 +108,28 @@ describe('strongestTelegramLink', () => {
   it('hands back a fetchable token, punctuation and all removed', () => {
     expect(strongestTelegramLink(['пиши сюди (t.me/+abcdefghij), там усе'])?.url)
       .toBe('t.me/+abcdefghij')
+  })
+})
+
+describe('2026-12-12 review: Telegram paths', () => {
+  it('reads t.me/+<phone> as a contact link, not a private invite', () => {
+    expect(classifyUrl('https://t.me/+380671234567').kind).toBe('messenger_contact')
+    expect(classifyUrl('t.me/+14155550123/').kind).toBe('messenger_contact')
+    expect(classifyUrl('https://t.me/+AbCdEf123456').kind).toBe('private_invite')
+    expect(classifyUrl('https://t.me/+1234567890123456789').kind).toBe('private_invite')
+  })
+
+  it('treats a Telegram username as case-insensitive, an invite hash as case-sensitive', () => {
+    expect(sameDestination('t.me/MyChannel', 'https://t.me/mychannel')).toBe(true)
+    expect(sameDestination('t.me/MyChannel/12', 'https://t.me/mychannel/12/')).toBe(true)
+    expect(sameDestination('t.me/+AbCdEf123456', 'https://t.me/+abcdef123456')).toBe(false)
+    expect(sameDestination('example.com/Page', 'https://example.com/page')).toBe(false)
+  })
+
+  it('isLinkToken rejects dates, versions and dotted phones', () => {
+    for (const t of ['12.09.2026', 'v1.2', '067.123.45.67', '3.14']) expect(isLinkToken(t)).toBe(false)
+    for (const t of ['example.com', 'yuri.ly/x', 't.me/foo', 'https://1.2.3.4/x', 'xn--e1afmkfd.xn--p1ai']) {
+      expect(isLinkToken(t)).toBe(true)
+    }
   })
 })

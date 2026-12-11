@@ -190,8 +190,11 @@ export const shouldAbstain = (
    * here for the same reason — otherwise the way past this rule is to reply to
    * a message that no longer exists. A comment under a channel post is likewise
    * not a reply: it answers a POST, and a handle in it names nobody present.
+   * Nor is a reply to one's own message: it addresses nobody else, and message
+   * signals already withhold reply trust from it (`replyTo.isSelf`).
    */
-  if (context.stranger === true && input.replyTo === null && pointsOutward(input.text)) return false
+  const answersSomebody = input.replyTo !== null && input.replyTo.isSelf !== true
+  if (context.stranger === true && !answersSomebody && pointsOutward(input.text)) return false
   if (context.stranger === true && nothingButBots(input.text)) return false
 
   // Mentions are addressing, not content — a bare "@user" tells us nothing.

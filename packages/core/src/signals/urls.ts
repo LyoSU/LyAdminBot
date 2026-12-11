@@ -12,7 +12,7 @@ export type UrlKind =
   | 'bot_deeplink'      // t.me/xxxbot?start=payload
   | 'telegram_internal' // t.me/username, t.me/channel/123
   | 'shortener'         // bit.ly, tinyurl, ...
-  | 'messenger_contact' // wa.me/..., viber deep links
+  | 'messenger_contact' // wa.me/..., viber deep links, t.me/+<phone>
   | 'external'          // everything else
 
 export interface ClassifiedUrl {
@@ -50,12 +50,44 @@ export const URL_TOKEN_REGEX =
 export const withoutUrls = (text: string): string =>
   text.replace(URL_TOKEN_REGEX, (token) => (/[a-z]|\//i.test(token) ? ' ' : token))
 
+/**
+ * Whether a URL-ish token is really a link, for free text where a dotted run of
+ * digits or a version number also matches `URL_TOKEN_REGEX`: `12.09.1990`,
+ * `v1.2`, `067.123.45.67`. Until 2026-12-12 the bio reader took each of those
+ * for a website (`promo_in_bio`), and a phone written with dots was charged as
+ * a website instead of as a contact.
+ *
+ * A token is a link when it names a scheme, is a Telegram link, or its host
+ * ends in an alphabetic top-level label (`.com`, `.ly`, `.xn--…`).
+ */
+export const isLinkToken = (token: string): boolean => {
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(token)) return true
+  const url = parse(token)
+  if (!url) return false
+  const labels = url.hostname.toLowerCase().split('.')
+  const tld = labels[labels.length - 1] ?? ''
+  return /^[a-z]{2,}$/.test(tld) || tld.startsWith('xn--')
+}
+
 /** URL classes that carry promo intent (a plain telegram profile link does not). */
 export const PROMO_URL_KINDS = new Set<UrlKind>([
   'private_invite', 'bot_deeplink', 'shortener', 'messenger_contact', 'external'
 ])
 
 const TELEGRAM_HOSTS = new Set(['t.me', 'telegram.me', 'telegram.dog'])
+
+/**
+ * `t.me/+<digits>` is a link to a PHONE NUMBER, not an invite: Telegram opens a
+ * chat with whoever owns that number. Both start with `+`, and until 2026-12-12
+ * every such path read as a private invite (0.93 deterministic for a newcomer).
+ * An invite hash is a base64url string that in practice always carries
+ * letters; an international number is 7–15 digits.
+ */
+const PHONE_PATH = /^\+\d{7,15}$/
+
+/** A private-invite path (leading slashes already stripped). */
+const isInvitePath = (path: string): boolean =>
+  (path.startsWith('+') && !PHONE_PATH.test(path)) || /^joinchat\//i.test(path)
 
 const SHORTENER_HOSTS = new Set([
   'bit.ly', 'goo.gl', 'tinyurl.com', 't.co', 'cutt.ly', 'is.gd', 'rb.gy',
@@ -86,7 +118,11 @@ const parse = (raw: string): URL | null => {
  * markup differed from its visible URL by one character.
  *
  * Host and path decide, because that is what "where you land" means. Scheme,
- * `www.`, letter case and a trailing slash are spelling. The query is ignored
+ * `www.`, letter case and a trailing slash are spelling — letter case of the
+ * host everywhere, and of the path on Telegram hosts too, where a username is
+ * case-insensitive (`t.me/MyChannel` is `t.me/mychannel`). A private-invite
+ * hash is the exception: it is case-sensitive, so it keeps its case. Elsewhere
+ * a path's case can change the page, so it is kept. The query is ignored
  * too: a tracking parameter added to the same page is not a different page, and
  * the one query that does change a destination — a bot's `?start=` payload — has
  * its own signal already.
@@ -98,8 +134,12 @@ export const sameDestination = (a: string, b: string): boolean => {
   // visible string that is not really a URL cannot silently count as a match.
   if (!at || !bt) return a.trim() === b.trim()
 
-  const key = (u: URL): string =>
-    `${u.hostname.toLowerCase().replace(/^www\./, '')}${u.pathname.replace(/\/+$/, '')}`
+  const key = (u: URL): string => {
+    const host = u.hostname.toLowerCase().replace(/^www\./, '')
+    const path = u.pathname.replace(/\/+$/, '')
+    const foldPath = TELEGRAM_HOSTS.has(host) && !isInvitePath(path.replace(/^\/+/, ''))
+    return `${host}${foldPath ? path.toLowerCase() : path}`
+  }
   return key(at) === key(bt)
 }
 
@@ -179,10 +219,9 @@ export const classifyUrl = (raw: string): ClassifiedUrl => {
   const host = url.hostname.toLowerCase().replace(/^www\./, '')
 
   if (TELEGRAM_HOSTS.has(host)) {
-    const path = url.pathname.replace(/^\/+/, '')
-    if (path.startsWith('+') || /^joinchat\//i.test(path)) {
-      return { kind: 'private_invite', host }
-    }
+    const path = url.pathname.replace(/^\/+/, '').replace(/\/+$/, '')
+    if (PHONE_PATH.test(path)) return { kind: 'messenger_contact', host }
+    if (isInvitePath(path)) return { kind: 'private_invite', host }
     const firstSegment = path.split('/')[0] ?? ''
     if (/bot$/i.test(firstSegment) && url.searchParams.has('start')) {
       return { kind: 'bot_deeplink', host }

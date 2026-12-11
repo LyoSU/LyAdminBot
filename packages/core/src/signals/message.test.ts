@@ -601,3 +601,11 @@ describe('extractMessageSignals — trust signals (negative)', () => {
     expect(suspicious(makeMsg())).toEqual([])
   })
 })
+
+describe('2026-12-12 review: mixed-script word', () => {
+  it('a Latin-mixed word first does not hide a Greek substitution later', () => {
+    const found = names(makeMsg({ text: 'Лeгкі гρоші зараз' }))
+    expect(found).toContain('greek_homoglyph_word')
+    expect(found).not.toContain('mixed_script_word')
+  })
+})

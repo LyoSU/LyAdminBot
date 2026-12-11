@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { chatScriptProfile, confusableScriptMix, dominantScript, informativeLength } from './script.js'
+import { blockedScriptShare, chatScriptProfile, confusableScriptMix, dominantScript, informativeLength } from './script.js'
 
 describe('dominantScript', () => {
   it('names the script the text is actually written in', () => {
@@ -147,5 +147,13 @@ describe('confusableScriptMix', () => {
     expect(confusableScriptMix('correspondence')).toEqual([])
     // Greek written as Greek is a language, not a disguise.
     expect(confusableScriptMix('παραλία')).toEqual([])
+  })
+})
+
+describe('2026-12-12 review: digits are not letters', () => {
+  it('a year in Devanagari or Arabic-Indic digits is no content for a script filter', () => {
+    expect(blockedScriptShare('२०२६', new Set(['devanagari'])).content).toBe(0)
+    expect(blockedScriptShare('ok ٢٠٢٦', new Set(['arabic'])).share).toBe(0)
+    expect(blockedScriptShare('नमस्ते दोस्तों', new Set(['devanagari'])).share).toBe(1)
   })
 })

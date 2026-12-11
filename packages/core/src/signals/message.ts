@@ -169,13 +169,20 @@ const looksUrlLike = (s: string): boolean => /^(https?:\/\/|www\.|t\.me\/)/i.tes
 // ("Зaрaбoтoк" with Latin a/o). Which alphabets count as look-alike is
 // `mixesConfusableScripts`. Per-word so bilingual sentences are not flagged;
 // minimum length 4 to skip abbreviations.
+//
+// The Greek reading wins over an earlier Latin one: the two weights differ on
+// purpose (2.0 against 1.5, 2026-08-26), and until 2026-12-12 a Latin-mixed
+// word placed first hid a Greek substitution later in the same message.
 const firstMixedScriptWord = (text: string): { word: string; greek: boolean } | null => {
+  let first: { word: string; greek: boolean } | null = null
   for (const word of text.split(/[\s\p{P}]+/u)) {
     if (word.length < 4) continue
     const mix = confusableScriptMix(word)
-    if (mix.length > 0) return { word, greek: mix.includes('greek') }
+    if (mix.length === 0) continue
+    if (mix.includes('greek')) return { word, greek: true }
+    first ??= { word, greek: false }
   }
-  return null
+  return first
 }
 
 export const extractMessageSignals = (msg: NormalizedMessage): Signal[] => {
