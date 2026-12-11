@@ -125,8 +125,19 @@ export const applyVerdict = async (
     applied: false, deleted: null, skippedReason: null, captchaRequired: false, errors: []
   }
 
-  if (verdict.action === 'none' || verdict.action === 'observe') return result
+  if (verdict.action === 'none') return result
 
+  /**
+   * An observe verdict runs the guards too, and only then returns.
+   *
+   * It acts on nobody, but it is not inert: with `needsVote` the caller puts
+   * the message to the chat, and the one thing that stops it doing so is a
+   * `skippedReason`. Returning before the guards left that reason empty, so
+   * an admin's forwarded channel post was put on a public "is this spam?"
+   * ballot (2026-12-11: `vote_on_unacted`, action observe, pSpam 0.8). A
+   * ballot is our judgement made public; whoever is shielded from the
+   * judgement is shielded from the question.
+   */
   // Checked explicitly rather than by iterating Object.entries(guards): with
   // the loop, any non-boolean field later added to ExecutionGuards would have
   // silently become a truthy guard that blocks all moderation.
@@ -146,6 +157,8 @@ export const applyVerdict = async (
     result.skippedReason = 'senderIsTrusted'
     return result
   }
+
+  if (verdict.action === 'observe') return result
 
   const attempt = async (label: string, call: () => Promise<void>): Promise<boolean> => {
     try {

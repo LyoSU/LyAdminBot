@@ -33,6 +33,20 @@ describe('applyVerdict', () => {
     expect(actions.calls).toEqual([])
   })
 
+  it('an observe verdict that asks the chat still names who is shielded from it', async () => {
+    const actions = makeActions()
+    const asks = makeVerdict({ action: 'observe', needsVote: true, reasonCode: 'channel_promo' })
+    const admin = await applyVerdict(asks, target, { ...noGuards, senderIsAdmin: true }, actions)
+    expect(admin.skippedReason).toBe('senderIsAdmin')
+    const self = await applyVerdict(asks, target, { ...noGuards, senderIsSelf: true }, actions)
+    expect(self.skippedReason).toBe('senderIsSelf')
+    const trusted = await applyVerdict(asks, target, { ...noGuards, senderIsTrusted: true }, actions)
+    expect(trusted.skippedReason).toBe('senderIsTrusted')
+    const anyone = await applyVerdict(asks, target, noGuards, actions)
+    expect(anyone.skippedReason).toBeNull()
+    expect(actions.calls).toEqual([])
+  })
+
   it('delete removes only the message', async () => {
     const actions = makeActions()
     const result = await applyVerdict(makeVerdict({ action: 'delete' }), target, noGuards, actions)

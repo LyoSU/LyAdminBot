@@ -7787,7 +7787,9 @@ const handleMessage = async ({ message, isEdit, albumSiblings }: IncomingMessage
   }
 
   // ── execute ─────────────────────────────────────────────────────────
-  const senderIsAdmin = verdict.action !== 'none' && verdict.action !== 'observe'
+  // An observe verdict that asks the chat needs the answer as much as an act
+  // does: the ballot is withheld from an admin by the executor's guards.
+  const senderIsAdmin = verdict.action !== 'none' && (verdict.action !== 'observe' || verdict.needsVote)
     ? await isChatAdmin(chat.id, sender.id)
     : false
 
