@@ -78,6 +78,7 @@ import { channelReportRoute, reportPath, reportTellsNoRights, reportVoteRoute, r
 import { sendWithReplyFallback } from './reply-fallback.js'
 import { captchaLift, readMemberRestriction } from './captcha-lift.js'
 import { MemberFactsCache, isAnonymousAdminSender, type MemberFacts } from './member-facts.js'
+import { safeShieldLookup, shieldReason, shieldedActions, shieldedBallot } from './shield.js'
 import { JOIN_WINDOW_MS, JoinRateTracker } from './join-rate.js'
 import { FloodTracker } from './flood.js'
 import { IncidentTracker, SenderMessageLog, incidentPowerFor, correctionOwns, type Incident } from './incident.js'
@@ -817,7 +818,7 @@ const applyIgnoredCaptcha = async (
   // `ours` is false when a ban or a longer mute already stood and nothing was
   // written: the member is silenced, but not by anything this gate's button lifts.
   let ours = false
-  const held = await gateway.moderationActions
+  const held = await moderationActions
     .mute(chatId, userId, CAPTCHA_IGNORED_MUTE_SECONDS)
     .then((wrote) => { ours = wrote !== 'stands'; return true })
     .catch((err: unknown) => { heldError = telegramErrorName(err); return false })
@@ -1354,6 +1355,27 @@ const isChatAdmin = async (chatId: number, userId: number): Promise<boolean> =>
   (await chatMemberFacts(chatId, userId)).isAdmin
 
 /**
+ * The one answer to "may the bot act on this person, or put them to a vote?".
+ * See `shield.ts`: every action on a person and every ballot below goes
+ * through it, so a path that forgets its own check still cannot reach an
+ * admin or the bot itself.
+ */
+const shieldOf = safeShieldLookup(async (chatId, userId) => shieldReason({
+  isSelf: selfId !== 0 && userId === selfId,
+  // An anonymous admin posts as the group itself, and no member lookup answers
+  // for that id.
+  isAdmin: isAnonymousAdminSender(userId, chatId) || await isChatAdmin(chatId, userId)
+}))
+
+/** Use these, never `gateway.moderationActions` or `store.openVote` directly. */
+const moderationActions = shieldedActions(gateway.moderationActions, shieldOf, (action, chatId, userId, reason) => {
+  log.warn('shielded_target_refused', { kind: action, chatId, userId, reason })
+})
+const openVote = shieldedBallot(store.openVote.bind(store), shieldOf, (chatId, userId, reason) => {
+  log.warn('shielded_target_refused', { kind: 'ballot', chatId, userId, reason })
+})
+
+/**
  * What the chat knows about someone reaching for a ballot.
  *
  * Two reads and one Telegram lookup, and only on a tap: votes are rare next to
@@ -1692,7 +1714,7 @@ const expireStaleVotes = async (): Promise<void> => {
     if (atExpiry === 'delete') {
       // The message only — see `expiryOutcome`. The sender is not touched, the
       // vote does not learn, and the row says what the sweep did and why not.
-      const error = await gateway.moderationActions.deleteMessage(vote.chatId, vote.messageId)
+      const error = await moderationActions.deleteMessage(vote.chatId, vote.messageId)
         .then(() => null).catch((err: unknown) => telegramErrorName(err))
       log.info('vote_expired_unopposed', {
         chatId: vote.chatId, userId: vote.targetUserId, messageId: vote.messageId,
@@ -2123,7 +2145,7 @@ firstRuling = true): Promise<VoteEnforcement> => {
     chatId: vote.chatId, userId: vote.targetUserId, messageId: vote.messageId, nameHint: vote.targetLabel,
     storedAccessHash: () => keptAccessHash(vote.targetUserId)
   })
-  const deleted = await gateway.moderationActions.deleteMessage(vote.chatId, vote.messageId)
+  const deleted = await moderationActions.deleteMessage(vote.chatId, vote.messageId)
     .then(() => true).catch((err: unknown) => { failure.deleted = telegramErrorName(err); return false })
   if (deleted) await removeSummon(vote.chatId, vote.summonMessageId ?? null, learnSource, vote.messageId)
   /**
@@ -2142,7 +2164,7 @@ firstRuling = true): Promise<VoteEnforcement> => {
       priorSpam: priorRulings?.spam ?? 0, priorHam: priorRulings?.ham ?? 0, muteSeconds
     })
   }
-  const muted = await gateway.moderationActions.mute(vote.chatId, vote.targetUserId, muteSeconds)
+  const muted = await moderationActions.mute(vote.chatId, vote.targetUserId, muteSeconds)
     .then((wrote) => {
       // The count this change is read by: how many ballots close over an account already banned.
       if (wrote === 'stands') log.info('vote_mute_stood', { chatId: vote.chatId, userId: vote.targetUserId, messageId: vote.messageId })
@@ -3046,7 +3068,7 @@ const handleBanan = async (message: Message, chat: Chat, caller: User, arg: stri
     }
 
     // Everyone else: no reply needed, anyone can sit on their own banana.
-    const ok = await gateway.moderationActions.mute(chat.id, caller.id, seconds)
+    const ok = await moderationActions.mute(chat.id, caller.id, seconds)
       .then(() => true).catch(() => false)
     if (ok) {
       await dropGate(chat.id, caller.id, 'banan_self')
@@ -3087,7 +3109,7 @@ const adminMute = async (
   // `replace`: the admin has just stated the length they want, which may be a
   // shortening of what stands. The standing-sentence check is for consequences
   // the bot derives on its own.
-  const ok = await gateway.moderationActions.mute(chat.id, target.id, seconds, { replace: true })
+  const ok = await moderationActions.mute(chat.id, target.id, seconds, { replace: true })
     .then(() => true).catch(() => false)
   if (!ok) return false
   // A pending captcha's button clears every restriction, this mute included —
@@ -3146,10 +3168,10 @@ const issueWarning = async (
   }
   if (warnOutcome(count, settings) === 'limit') {
     const acted = await (settings.action === 'mute'
-      ? gateway.moderationActions.mute(chat.id, target.id, WARN_MUTE_SECONDS)
+      ? moderationActions.mute(chat.id, target.id, WARN_MUTE_SECONDS)
       : settings.action === 'kick'
-        ? gateway.moderationActions.kick(chat.id, target.id)
-        : gateway.moderationActions.ban(chat.id, target.id, WARN_BAN_SECONDS))
+        ? moderationActions.kick(chat.id, target.id)
+        : moderationActions.ban(chat.id, target.id, WARN_BAN_SECONDS))
       .then(() => true)
       .catch((err: unknown) => {
         log.warn('warn_limit_failed', { chatId: chat.id, userId: target.id, action: settings.action, error: telegramErrorName(String(err)) })
@@ -3282,7 +3304,7 @@ const handleKick = async (message: Message, chat: Chat, caller: User): Promise<v
  */
 const adminKick = async (chat: Chat, caller: User, target: User, locale: Locale): Promise<string | null> => {
   let kickError: string | null = null
-  await gateway.moderationActions.kick(chat.id, target.id)
+  await moderationActions.kick(chat.id, target.id)
     .catch((err: unknown) => { kickError = String(err) })
   if (kickError !== null) return kickError
   log.info('kick', { chatId: chat.id, chat: chat.title ?? undefined, userId: target.id, user: target.displayName, by: caller.id })
@@ -3968,7 +3990,7 @@ const holdOnTrustedReport = async (
   const deleted = await gateway.tg.deleteMessagesById(chat.id, [messageId])
     .then(() => true).catch(() => false)
   let muteError: string | null = null
-  const muted = await gateway.moderationActions
+  const muted = await moderationActions
     .mute(chat.id, target.id, CAPTCHA_IGNORED_MUTE_SECONDS)
     .then(() => true).catch((err: unknown) => { muteError = telegramErrorName(err); return false })
   // The gate's button would lift this hold with one tap; see `dropGate`.
@@ -4041,9 +4063,9 @@ const reportChannelSender = async (
   await gateway.tg.deleteMessagesById(chat.id, [message.id]).catch(() => { /* no rights */ })
   const textPreview = truncate(replied.text ?? '', 200)
   const failure = { deleted: null as string | null, banned: null as string | null }
-  const deleted = await gateway.moderationActions.deleteMessage(chat.id, replied.id)
+  const deleted = await moderationActions.deleteMessage(chat.id, replied.id)
     .then(() => true).catch((err: unknown) => { failure.deleted = telegramErrorName(err); return false })
-  const banned = await gateway.moderationActions.ban(chat.id, sender.id, null)
+  const banned = await moderationActions.ban(chat.id, sender.id, null)
     .then(() => true).catch((err: unknown) => { failure.banned = telegramErrorName(err); return false })
   if (!deleted || !banned) {
     log.warn('report_channel_incomplete', {
@@ -4193,7 +4215,7 @@ const handleReport = async (message: Message, chat: Chat, reporter: Reporter, ar
   // it is asking about is the thing this is meant to stop.
   const repliedNormalized = normalizeMessage(replied)
   const media = mediaCategoryOf(repliedNormalized.attachments)
-  await store.openVote({
+  await openVote({
     summon: summonOf(repliedNormalized),
     chatId: chat.id,
     messageId: replied.id,
@@ -4762,7 +4784,7 @@ const gateAccount = async (params: {
   // account in one chat half an hour apart and said nothing about why.
   let gateError: string | null = null
   let stands = false
-  const held = await gateway.moderationActions
+  const held = await moderationActions
     .mute(chat.id, user.id, waiting ? WAITING_GATE_MUTE_SECONDS : JOIN_GATE_MUTE_SECONDS)
     .then((wrote) => { stands = wrote === 'stands'; return true })
     .catch((err: unknown) => { gateError = telegramErrorName(err); return false })
@@ -5210,7 +5232,7 @@ const banOnRecord = async (p: {
   if (removed !== null) saw['deleted'] = removed ? 'yes' : 'failed'
 
   let banError: string | null = null
-  const banned = await gateway.moderationActions.ban(chat.id, target.id, TIMED_BAN_SECONDS)
+  const banned = await moderationActions.ban(chat.id, target.id, TIMED_BAN_SECONDS)
     .then(() => true).catch((err: unknown) => { banError = telegramErrorName(err); return false })
   log.info('account_screen_ban', {
     chatId: chat.id, userId: target.id, applied: banned,
@@ -5684,7 +5706,7 @@ const banNewcomer = async (
     chatId, userId, messageId: null, storedAccessHash: () => keptAccessHash(userId), recentMembers: true
   })
   if (await isChatAdmin(chatId, userId)) return false
-  const banned = await gateway.moderationActions.ban(chatId, userId, TIMED_BAN_SECONDS)
+  const banned = await moderationActions.ban(chatId, userId, TIMED_BAN_SECONDS)
     .then(() => true).catch((err: unknown) => {
       // Until 2026-10-31 a refusal here was only a count in `cohort_auto`.
       log.warn('newcomer_ban_failed', {
@@ -6038,7 +6060,7 @@ const screenAccount = async (params: {
   // hold that did not go on is the one outcome of this branch nobody can act on
   // without knowing what refused.
   let holdError: string | null = null
-  const held = await gateway.moderationActions
+  const held = await moderationActions
     .mute(chat.id, target.id, CAPTCHA_IGNORED_MUTE_SECONDS)
     .then(() => true).catch((err: unknown) => { holdError = telegramErrorName(err); return false })
   if (held) await dropGate(chat.id, target.id, 'account_screen_hold')
@@ -7789,19 +7811,19 @@ const handleMessage = async ({ message, isEdit, albumSiblings }: IncomingMessage
   // ── execute ─────────────────────────────────────────────────────────
   // An observe verdict that asks the chat needs the answer as much as an act
   // does: the ballot is withheld from an admin by the executor's guards.
-  const senderIsAdmin = verdict.action !== 'none' && (verdict.action !== 'observe' || verdict.needsVote)
-    ? await isChatAdmin(chat.id, sender.id)
-    : false
+  const shield = verdict.action !== 'none' && (verdict.action !== 'observe' || verdict.needsVote)
+    ? await shieldOf(chat.id, sender.id)
+    : null
 
   const result = await applyVerdict(
     verdict,
     { chatId: chat.id, userId: sender.id, messageId: message.id },
     {
-      senderIsAdmin,
+      senderIsAdmin: shield === 'senderIsAdmin',
       senderIsSelf: sender.id === selfId,
       senderIsTrusted: policy.trustedUserIds.includes(sender.id)
     },
-    gateway.moderationActions
+    moderationActions
   )
 
   // Shadow only — see `scheduleProfileRecheck`. `avatars` is null when the
@@ -8413,7 +8435,7 @@ const handleMessage = async ({ message, isEdit, albumSiblings }: IncomingMessage
       log.info('vote_already_open', { chatId: chat.id, userId: sender.id, messageId: message.id })
       return true
     }
-    const opened = await store.openVote({
+    const opened = await openVote({
       chatId: chat.id, messageId: message.id, targetUserId: sender.id,
       targetLabel: sender.displayName, textPreview: normalized.text,
       media: mediaCategoryOf(normalized.attachments), openedBy: selfId,
