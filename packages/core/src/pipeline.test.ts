@@ -5495,3 +5495,21 @@ describe('2026-12-12 review: an admin\'s own rule', () => {
     expect(isEnforcementAction(v.action)).toBe(true)
   })
 })
+
+describe('2026-12-12 review: a score verdict is named for spam, not for trust', () => {
+  it('a verified sender\'s flagged message is not explained by the verification', async () => {
+    const v = await evaluateMessage(makeInput({
+      msg: {
+        text: 'Хочеш заробляти на криптовалюті? Звертайся',
+        urls: [{ visible: 'https://crypto.example', target: 'https://crypto.example', hidden: false }]
+      },
+      user: {
+        ...newcomer,
+        flags: { scam: false, fake: false, restricted: false, verified: true, premium: false, bot: false }
+      }
+    }), {})
+    expect(v.decidedBy).toBe('score')
+    expect(v.reasonCode).not.toBe('signals:verified_account')
+    expect(v.reasonCode.startsWith('signals:')).toBe(true)
+  })
+})

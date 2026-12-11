@@ -2726,11 +2726,17 @@ const evaluateCapped = async (
 
   // ── 7. score-based verdict ──────────────────────────────────────────
 
+  // Named after the strongest signal FOR spam: contributors are ordered by
+  // absolute weight, so a trust discount (−3.0) could head the list and the
+  // "why?" card then told the chat a message was removed for being from a
+  // verified account (2 deletions in the 14 days to 2026-12-12). A discount
+  // names the verdict only when nothing argued for spam at all.
+  const reasonSignal = topContributors.find((c) => c.weight > 0) ?? topContributors[0]
   const draft: VerdictDraft = {
     pSpam: scorePSpam,
     decidedBy: 'score',
     ruleId: null,
-    reasonCode: topContributors[0] ? `signals:${topContributors[0].name}` : 'no_signals',
+    reasonCode: reasonSignal ? `signals:${reasonSignal.name}` : 'no_signals',
     reasonEvidence: null
   }
   const verdict = finalize(draft, signals, scoreDecision)
