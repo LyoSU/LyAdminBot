@@ -301,6 +301,7 @@ export const en: Locale = {
       phone_number: 'a phone number',
       cashtag: 'a coin or stock mentioned with $',
       long_text: 'a long post',
+      sample_offer: 'a free “sample” of goods with a dose or a few places',
       invisible_in_word: 'invisible characters hidden inside words',
       mixed_script_word: 'letters from different alphabets in one word',
       greek_homoglyph_word: 'Greek look-alike letters inside a word',

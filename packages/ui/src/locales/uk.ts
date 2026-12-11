@@ -311,6 +311,7 @@ export const uk: Locale = {
       phone_number: 'номер телефону',
       cashtag: 'згадка монети чи акції зі знаком $',
       long_text: 'довгий текст',
+      sample_offer: 'роздача «проб» товару з дозою чи кількістю місць',
       invisible_in_word: 'невидимі символи всередині слів',
       mixed_script_word: 'літери різних алфавітів в одному слові',
       greek_homoglyph_word: 'грецькі літери-двійники в слові',

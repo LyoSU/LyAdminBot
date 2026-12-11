@@ -609,3 +609,73 @@ describe('2026-12-12 review: mixed-script word', () => {
     expect(found).not.toContain('mixed_script_word')
   })
 })
+
+describe('2026-12-12: sample_offer', () => {
+  const sampleOffer = (text: string): { name: string; evidence?: string } | undefined =>
+    extractMessageSignals(makeMsg({ text })).find((s) => s.name === 'sample_offer')
+
+  it('reads every shape of the giveaway seen in production', () => {
+    for (const text of [
+      'Дам 03 на пробу товар любой мест 5',
+      'Лам 03 на пробу любого товара мест 5',
+      'Дам 0.3 на пробу товар любой мест 3',
+      'Дам на пробу 05 товар любой товар мест 7',
+      'Раздача 0.5 проб любой товар 3 места',
+      'дам на пробу товар 05 пиши +'
+    ]) {
+      expect(sampleOffer(text), text).toBeDefined()
+    }
+  })
+
+  it('reads it through look-alike letters, case and invisible characters', () => {
+    // Latin o and p inside the Cyrillic words, a zero-width space inside one.
+    expect(sampleOffer('ДАМ НА ПPOБУ 0,5 тoв​ар, мест 4')).toBeDefined()
+    expect(sampleOffer('Роздам пробники по 05г, першим 10, пишіть в лс')).toBeDefined()
+  })
+
+  it('quotes the span it matched, from the first term to the last', () => {
+    const found = sampleOffer('Привет всем! Дам 03 на пробу товар любой мест 5 🔥')
+    expect(found?.evidence).toBe('«03 на пробу товар любой мест 5»')
+  })
+
+  it('leaves ordinary talk about trying something alone', () => {
+    for (const text of [
+      'дам на пробу свій крем, кому цікаво',
+      'проба пера',
+      'є 5 місць на екскурсію',
+      '0.5 л молока',
+      'взяв на пробу каву з АТБ, думав буде не дуже',
+      'Допінг-проба «Б» дала позитивний результат',
+      'одна проба сдачи теории 250 грн',
+      // A dose, places and goods, but no sample word: a traffic jam is not one.
+      'пробка на 5 км, 0.5 часа стоим, мест 3, товар везу',
+      // A sample word and one term.
+      'дам на пробу, пишіть'
+    ]) {
+      expect(sampleOffer(text), text).toBeUndefined()
+    }
+  })
+
+  it('one supporting term never fires, whatever surrounds it', () => {
+    // The sample word with a single term — a dose, places, goods or a contact
+    // call — is still something a member says; only two together make the offer.
+    const term = fc.constantFrom('03', '0.5', 'мест 5', '3 места', 'товар', 'пишите', 'в лс')
+    const filler = fc.array(fc.constantFrom('крем', 'кава', 'дуже', 'смачна', 'брав', 'вчора'), { maxLength: 6 })
+    fc.assert(fc.property(term, filler, filler, (t, before, after) => {
+      const text = [...before, 'на пробу', t, ...after].join(' ')
+      expect(sampleOffer(text), text).toBeUndefined()
+    }))
+  })
+
+  it('any two kinds of term beside the sample word fire, in either order', () => {
+    const dose = fc.constantFrom('03', '0.3', '05', '0,5', '05г')
+    const places = fc.constantFrom('мест 5', '3 места', 'місць 7', 'первым 10')
+    const terms = fc.constantFrom('товар', 'любого товара', 'пиши', 'пишіть', 'в лс')
+    const pair = fc.oneof(fc.tuple(dose, places), fc.tuple(dose, terms), fc.tuple(places, terms))
+    const marker = fc.constantFrom('на пробу', 'проб', 'пробники')
+    fc.assert(fc.property(pair, fc.boolean(), marker, ([a, b], swap, m) => {
+      const text = swap ? `${b} ${m} ${a}` : `Дам ${m} ${a} ${b}`
+      expect(sampleOffer(text), text).toBeDefined()
+    }))
+  })
+})

@@ -296,6 +296,7 @@ export const tr: Locale = {
       phone_number: 'bir telefon numarası',
       cashtag: '$ ile coin veya hisse adı',
       long_text: 'uzun metin',
+      sample_offer: 'doz ya da kontenjanla ücretsiz ürün “numunesi”',
       invisible_in_word: 'kelimelerin içinde gizli görünmez karakterler',
       mixed_script_word: 'tek kelimede farklı alfabelerden harfler',
       greek_homoglyph_word: 'kelimede Latin harflerine benzeyen Yunan harfleri',

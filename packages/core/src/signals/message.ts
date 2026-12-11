@@ -7,7 +7,8 @@
  * catalogue (`registry.ts`), not repeated at each raise site.
  */
 import type { NormalizedMessage, Signal } from '../types.js'
-import { isEmojiOnly, truncate } from '../text/normalize.js'
+import { isEmojiOnly, stripInvisible, truncate } from '../text/normalize.js'
+import { foldConfusables } from '../text/confusables.js'
 import { confusableScriptMix } from '../text/script.js'
 import { classifyUrl, sameDestination, withoutUrls } from './urls.js'
 
@@ -185,6 +186,84 @@ const firstMixedScriptWord = (text: string): { word: string; greek: boolean } | 
   return first
 }
 
+/**
+ * A "free sample" offer of unnamed goods: a sample, plus the terms a dealer
+ * sets and a neighbour sharing a find does not — a dose, a handful of places,
+ * "any goods" or "write me".
+ *
+ * Measured 2026-12-12 over 14 days of production decisions: the giveaway
+ * arrives as one short line — a sample word, a dose written `0N` or `0.N`, a
+ * count of places, "goods" with no name. 30 decisions over 10 distinct texts;
+ * the classifier filed them under three different reasons, and `capLoneWord`
+ * held 4 of them as an unsupported reading.
+ * Every pipeline label on such a text (9) is spam.
+ *
+ * The sample word alone is everyday speech — buying a bottle "to try", a
+ * driving test attempt, a doping sample — 12 distinct texts in the same
+ * fortnight, none of them an offer. So it counts only beside at least two of
+ * the three terms: the dose, the places, the goods-or-contact. One of them is
+ * what "I'll give you some of my cream to try, write me" already has.
+ *
+ * Matched on letters lowercased and folded through `foldConfusables`, the fold
+ * the signature layer uses, so a Latin `o` or `p` inside the words changes
+ * nothing. Digits are left as written — the fold turns `0` and `3` into
+ * letters, which would erase the dose — and a dose's `0` is matched as either.
+ */
+const foldWords = (words: readonly string[]): string => words.map(foldConfusables).join('|')
+const NOT_AFTER_WORD = '(?<![\\p{L}\\p{N}])'
+const NOT_BEFORE_WORD = '(?![\\p{L}\\p{N}])'
+const SAMPLE_MARKER_REGEX = new RegExp(
+  `${NOT_AFTER_WORD}(?:(?:${foldWords(['на'])})\\s+)?(?:${foldWords([
+    'проба', 'пробу', 'проби', 'пробы', 'проб', 'пробі',
+    'пробник', 'пробники', 'пробників', 'пробников'
+  ])})${NOT_BEFORE_WORD}`, 'u')
+/** `03`, `0.3`, `0,5`, `05г` — a dose; never a part of a longer number. */
+const SAMPLE_DOSE_REGEX = new RegExp(
+  `(?<![\\p{L}\\p{N}.,])[0o][.,]?[1-9](?:\\s?(?:${foldWords(['г', 'гр', 'g', 'gr'])}))?` +
+  `(?![\\p{L}\\p{N}]|[.,]\\d)`, 'u')
+const PLACE_WORDS = foldWords(['мест', 'места', 'место', 'місць', 'місця', 'місце'])
+/** "places: 5", "3 places", "first 10" — the offer runs out. */
+const SAMPLE_PLACES_REGEX = new RegExp(
+  `${NOT_AFTER_WORD}(?:${PLACE_WORDS})\\s*[:\\-–]?\\s*\\d{1,3}${NOT_BEFORE_WORD}` +
+  `|${NOT_AFTER_WORD}\\d{1,3}\\s*(?:${PLACE_WORDS})${NOT_BEFORE_WORD}` +
+  `|${NOT_AFTER_WORD}(?:${foldWords(['первым', 'першим', 'первые', 'перші'])})\\s+\\d{1,3}${NOT_BEFORE_WORD}`, 'u')
+/** Goods with no name, or a call to get in touch: what is on offer is not said. */
+const SAMPLE_TERMS_REGEX = new RegExp(
+  `${NOT_AFTER_WORD}(?:${foldWords([
+    'товар', 'товара', 'товары', 'товари', 'товару', 'товаров', 'товарів',
+    'пиши', 'пишите', 'пишіть', 'напиши', 'напишите', 'напишіть'
+  ])})${NOT_BEFORE_WORD}` +
+  `|${NOT_AFTER_WORD}(?:${foldWords(['в', 'у'])})\\s*(?:${foldWords([
+    'лс', 'личку', 'пм', 'пп', 'особисті', 'приват'
+  ])})${NOT_BEFORE_WORD}`, 'u')
+const SAMPLE_OFFER_MIN_TERMS = 2
+
+/**
+ * Lowercase and fold the letters one code point for one, so a match's indices
+ * still point into `text` and the evidence can quote what was written.
+ */
+const foldLettersInPlace = (text: string): string =>
+  text.replace(/\p{L}/gu, (ch) => {
+    const lower = ch.toLowerCase()
+    return lower.length === ch.length ? foldConfusables(lower) : ch
+  })
+
+/** The quoted span of a sample offer, or null when the text is not one. */
+const sampleOfferFragment = (text: string): string | null => {
+  const clean = stripInvisible(text).replace(/\s+/g, ' ')
+  const folded = foldLettersInPlace(clean)
+  const marker = SAMPLE_MARKER_REGEX.exec(folded)
+  if (marker === null) return null
+  const terms = [SAMPLE_DOSE_REGEX, SAMPLE_PLACES_REGEX, SAMPLE_TERMS_REGEX]
+    .map((re) => re.exec(folded))
+    .filter((m): m is RegExpExecArray => m !== null)
+  if (terms.length < SAMPLE_OFFER_MIN_TERMS) return null
+  const spans = [marker, ...terms]
+  const start = Math.min(...spans.map((m) => m.index))
+  const end = Math.max(...spans.map((m) => m.index + m[0].length))
+  return clean.slice(start, end)
+}
+
 export const extractMessageSignals = (msg: NormalizedMessage): Signal[] => {
   const signals: Signal[] = []
   const text = msg.text ?? ''
@@ -225,6 +304,10 @@ export const extractMessageSignals = (msg: NormalizedMessage): Signal[] => {
   if (hasPhoneNumber(text)) signals.push({ name: 'phone_number' })
   if (CASHTAG_REGEX.test(text)) signals.push({ name: 'cashtag' })
   if (text.length > LONG_TEXT_THRESHOLD) signals.push({ name: 'long_text' })
+  const sampleOffer = sampleOfferFragment(text)
+  if (sampleOffer !== null) {
+    signals.push({ name: 'sample_offer', evidence: `«${truncate(sampleOffer, 80)}»` })
+  }
   const separation = separationShare(text)
   if (INVISIBLE_IN_WORD_REGEX.test(text)) {
     signals.push({ name: 'invisible_in_word', evidence: 'invisible chars injected inside words' })

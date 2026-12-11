@@ -351,13 +351,22 @@ export const OBSERVED_REPETITION_SIGNALS: ReadonlySet<string> = new Set([
  * what a seller in a market chat has: in chats that tolerate the reason,
  * deletes carrying it were answered 10 not-spam to 0 spam over 14 days, and 5
  * to 10 everywhere else, where this list is not consulted.
+ *
+ * `sample_offer` joined on 2026-12-12. It is read off the text, as the
+ * classifier's own reading is, but it does not restate that reading: it is a
+ * fixed shape the model kept filing under different reasons, and its campaign
+ * is one no chat tolerates — a drug giveaway is not an advert a chat may vote
+ * to keep. Over 14 days the 30 decisions carrying it were one campaign, 4 of
+ * them held below 0.95 by `capLoneWord` and so left standing; 9 labels on such
+ * texts, all spam. Listed here it keeps those deletes and keeps
+ * `holdOnChatRuling` from holding them; the deterministic rules never read it.
  */
 export const OUTSIDE_EVIDENCE_SIGNALS: ReadonlySet<string> = new Set([
   'signature_candidate_match', 'vector_similar_spam', 'fresh_account',
   'prior_spam_detections', 'external_ban', 'fresh_external_ban', 'avatar_recently_set',
   'sole_avatar_replaced', 'avatar_shared_with_account', 'avatar_shared_with_accounts',
   'private_invite_in_bio', 'promo_in_linked_channel', 'custom_emoji_heavy', 'mixed_script_word',
-  'url_shortener', 'internal_link_only', 'invisible_in_name'
+  'url_shortener', 'internal_link_only', 'invisible_in_name', 'sample_offer'
 ] satisfies SignalName[])
 
 /**

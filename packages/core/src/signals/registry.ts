@@ -319,6 +319,23 @@ export const SIGNALS = {
   // ───────────────────── message text ─────────────────────
 
   long_text: { weight: 0.4, kind: 'evidence' },
+  /**
+   * A free sample of unnamed goods, with a dose or a few places attached — the
+   * shape of a drug giveaway, read off the text (2026-12-12).
+   *
+   * 14 days of production: 30 decisions over 10 distinct texts carried it, all
+   * one campaign; the classifier scattered them over three reasons,
+   * `capLoneWord` held 4 as lone readings, and a copy of one held text was
+   * muted 18 minutes later. Labels on such texts: 9 spam, 0 not-spam. The sample word
+   * on its own matched 12 more texts in the fortnight, none an offer — which is
+   * why it needs two of the three terms (see `sampleOfferFragment`).
+   *
+   * 1.5, the weight of a word built to dodge the layers below: decisive about
+   * the message, short of removing the person alone. Not `promo` — the
+   * deterministic rules read that flag, and this stays a reading the
+   * classifier and the score weigh, never a rule that acts by itself.
+   */
+  sample_offer: { weight: 1.5, kind: 'evidence' },
   invisible_in_word: { weight: 2.0, kind: 'evidence', highRisk: true },
   mixed_script_word: { weight: 1.5, kind: 'evidence' },
   /**

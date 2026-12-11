@@ -310,6 +310,7 @@ export const ru: Locale = {
       phone_number: 'номер телефона',
       cashtag: 'упоминание монеты или акции со знаком $',
       long_text: 'длинный текст',
+      sample_offer: 'раздача «проб» товара с дозой или числом мест',
       invisible_in_word: 'невидимые символы внутри слов',
       mixed_script_word: 'буквы разных алфавитов в одном слове',
       greek_homoglyph_word: 'греческие буквы-двойники в слове',
