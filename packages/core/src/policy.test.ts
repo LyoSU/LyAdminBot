@@ -3,7 +3,7 @@ import fc from 'fast-check'
 import type { StrictnessPreset, Verdict, VerdictAction } from './types.js'
 import {
   decideAction, isEnforcementAction, countsAsDetection, countsAgainstSender, ENFORCEMENT_ACTIONS,
-  PRESET_THRESHOLDS, TIMED_BAN_SECONDS, needsRestitution, restitutionLiftsRestrictions,
+  PRESET_THRESHOLDS, TIMED_BAN_SECONDS, needsRestitution, restitutionLiftsRestrictions, restitutableVerdict,
   IMITABLE_REASON_CODES, LLM_REASON_CODES, escalateChannelRecidivism,
   captchaBlockers, mayAskCaptcha, WHISPER_PRESENCE_MS,
   type PolicyInput
@@ -696,5 +696,28 @@ describe('captchaBlockers — a whisper is put to somebody who is there', () => 
           expect(withGap).toEqual(without)
         }
       }))
+  })
+})
+
+describe('restitutableVerdict — keep only what we imposed (2026-12-12 review)', () => {
+  const v = (action: VerdictAction, requireCaptcha = false) =>
+    ({ action, requireCaptcha, banDurationSeconds: action === 'ban' ? 3600 : null })
+
+  it('a sentence that found a heavier one standing lifts nothing later', () => {
+    for (const action of ['mute', 'kick', 'ban', 'captcha'] as VerdictAction[]) {
+      const kept = restitutableVerdict(v(action), { stood: true, captchaRequired: false })
+      expect(restitutionLiftsRestrictions(kept)).toBe(false)
+    }
+  })
+
+  it('an uncertain delete whose gate stood keeps no gate', () => {
+    const kept = restitutableVerdict(v('delete', true), { stood: false, captchaRequired: false })
+    expect(restitutionLiftsRestrictions(kept)).toBe(false)
+  })
+
+  it('what we did impose is still lifted', () => {
+    expect(restitutionLiftsRestrictions(restitutableVerdict(v('mute'), { stood: false, captchaRequired: false }))).toBe(true)
+    expect(restitutionLiftsRestrictions(restitutableVerdict(v('delete', true), { stood: false, captchaRequired: true }))).toBe(true)
+    expect(restitutionLiftsRestrictions(restitutableVerdict(v('captcha'), { stood: false, captchaRequired: true }))).toBe(true)
   })
 })

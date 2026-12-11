@@ -78,6 +78,14 @@ export const heavierSentenceStands = (
   return false
 }
 
+/** What restriction the member is under now, or null when the read fails. */
+const readRestriction = (
+  tg: ModerationTransport, chatId: number, userId: number
+): Promise<MemberRestriction | null> =>
+  tg.getChatMember({ chatId, userId })
+    .then((member) => readMemberRestriction(member as MemberRestrictionAnswer))
+    .catch(() => null)
+
 export const moderationActionsOver = (tg: ModerationTransport): ModerationActions => ({
   deleteMessage: async (chatId, messageId) => {
     await tg.deleteMessagesById(chatId, [messageId])
@@ -110,9 +118,7 @@ export const moderationActionsOver = (tg: ModerationTransport): ModerationAction
     const channel = isChannelSender(userId)
     // A read that fails stops nothing: the mute is what the caller decided, and
     // a lookup timeout must not spare an account that is still posting.
-    const current = opts?.replace === true ? null : await tg.getChatMember({ chatId, userId })
-      .then((member) => readMemberRestriction(member as MemberRestrictionAnswer))
-      .catch(() => null)
+    const current = opts?.replace === true ? null : await readRestriction(tg, chatId, userId)
     if (current !== null && heavierSentenceStands(current, until.getTime(), channel)) return 'stands'
     if (channel) {
       await tg.banChatMember({ chatId, participantId: userId, untilDate: until })
@@ -126,17 +132,30 @@ export const moderationActionsOver = (tg: ModerationTransport): ModerationAction
   // The ban carries its own short expiry as a safety net: when the unban
   // fails, the kick heals itself within a minute instead of standing forever
   // behind a record that says it did not apply (2026-09-23 review).
+  //
+  // A kick over a ban already in force would end in the unban — lifting an
+  // admin's permanent ban — so a banned member is left as they are. The same
+  // read as `mute`, failing the same way: a lookup that fails stops nothing.
   kick: async (chatId, userId) => {
+    const current = await readRestriction(tg, chatId, userId)
+    if (current?.status === 'banned') return 'stands'
     const until = new Date(Date.now() + KICK_BAN_SECONDS * 1000)
     await tg.banChatMember({ chatId, participantId: userId, untilDate: until })
     await tg.unbanChatMember({ chatId, participantId: userId })
   },
 
+  // A ban only ever lengthens: a timed ban written over a permanent one, or
+  // over a longer one, would shorten somebody else's sentence (2026-12-12
+  // review — three bot paths ban for a fixed term).
   ban: async (chatId, userId, untilSeconds) => {
+    const untilMs = untilSeconds === null ? null : Date.now() + untilSeconds * 1000
+    const current = await readRestriction(tg, chatId, userId)
+    if (current?.status === 'banned' &&
+      (current.untilMs === null || (untilMs !== null && current.untilMs >= untilMs))) return 'stands'
     await tg.banChatMember({
       chatId,
       participantId: userId,
-      ...(untilSeconds === null ? {} : { untilDate: new Date(Date.now() + untilSeconds * 1000) })
+      ...(untilMs === null ? {} : { untilDate: new Date(untilMs) })
     })
   }
 })

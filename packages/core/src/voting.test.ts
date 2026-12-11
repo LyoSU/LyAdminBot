@@ -634,6 +634,12 @@ describe('reportWeight — a report from somebody an admin trusts', () => {
     expect(reportWeight({ ...base, targetHasStanding: true })).toBe('ballot')
   })
 
+  it('a trusted reporter since caught spamming only asks the chat', () => {
+    expect(reportWeight({ ...base, reporterEligibility: 'known_bad' })).toBe('ballot')
+    expect(reportWeight({ ...base, reporterEligibility: 'no_standing' })).toBe('hold')
+    expect(reportWeight({ ...base, reporterEligibility: 'eligible' })).toBe('hold')
+  })
+
   it('property: nothing but a trusted reporter against a stranger holds', () => {
     fc.assert(fc.property(fc.boolean(), fc.boolean(), fc.boolean(), (r, t, s) => {
       const w = reportWeight({ reporterTrusted: r, targetTrusted: t, targetHasStanding: s })

@@ -199,3 +199,39 @@ describe('a mute never replaces a heavier sentence', () => {
     ))
   })
 })
+
+describe('2026-12-12 review: kick and ban never shorten a ban in force', () => {
+  it('a kick leaves a banned person banned — no unban', async () => {
+    for (const untilDate of [null, inHours(1)]) {
+      const { tg, calls } = makeTransport({ status: 'banned', restrictions: { untilDate } })
+      expect(await moderationActionsOver(tg).kick(CHAT, USER)).toBe('stands')
+      expect(calls).toEqual([])
+    }
+  })
+
+  it('a timed ban does not replace a permanent or longer one', async () => {
+    for (const untilDate of [null, inHours(48)]) {
+      const { tg, calls } = makeTransport({ status: 'banned', restrictions: { untilDate } })
+      expect(await moderationActionsOver(tg).ban(CHAT, USER, 3600)).toBe('stands')
+      expect(calls).toEqual([])
+    }
+  })
+
+  it('a ban lengthens a shorter one, and a permanent ban replaces a timed one', async () => {
+    const shorter = makeTransport({ status: 'banned', restrictions: { untilDate: inHours(1) } })
+    expect(await moderationActionsOver(shorter.tg).ban(CHAT, USER, 24 * 3600)).toBeUndefined()
+    expect(shorter.calls.map((c) => c.name)).toEqual(['banChatMember'])
+    const timed = makeTransport({ status: 'banned', restrictions: { untilDate: inHours(48) } })
+    expect(await moderationActionsOver(timed.tg).ban(CHAT, USER, null)).toBeUndefined()
+    expect(timed.calls.map((c) => c.name)).toEqual(['banChatMember'])
+  })
+
+  it('a read that fails stops neither', async () => {
+    const kick = makeTransport(new Error('timeout'))
+    await moderationActionsOver(kick.tg).kick(CHAT, USER)
+    expect(kick.calls.map((c) => c.name)).toEqual(['banChatMember', 'unbanChatMember'])
+    const ban = makeTransport(new Error('timeout'))
+    await moderationActionsOver(ban.tg).ban(CHAT, USER, 3600)
+    expect(ban.calls.map((c) => c.name)).toEqual(['banChatMember'])
+  })
+})

@@ -23,6 +23,25 @@ const makeActions = (): ModerationActions & { calls: string[] } => {
   }
 }
 
+describe('applyVerdict — stood (2026-12-12 review)', () => {
+  it('a person action that found a heavier sentence standing says so', async () => {
+    for (const action of ['mute', 'kick', 'ban', 'captcha'] as const) {
+      const actions = makeActions()
+      actions.mute = vi.fn(async () => 'stands' as const)
+      actions.kick = vi.fn(async () => 'stands' as const)
+      actions.ban = vi.fn(async () => 'stands' as const)
+      const result = await applyVerdict(makeVerdict({ action }), target, noGuards, actions)
+      expect(result.applied).toBe(true)
+      expect(result.stood).toBe(true)
+    }
+  })
+
+  it('a written sentence did not stand', async () => {
+    const result = await applyVerdict(makeVerdict({ action: 'mute' }), target, noGuards, makeActions())
+    expect(result.stood).toBe(false)
+  })
+})
+
 describe('applyVerdict', () => {
   it('does nothing for none/observe', async () => {
     const actions = makeActions()

@@ -77,11 +77,11 @@ export const shieldedActions = (
     },
     kick: async (chatId, userId) => {
       await guard('kick', chatId, userId)
-      await inner.kick(chatId, userId)
+      return await inner.kick(chatId, userId)
     },
     ban: async (chatId, userId, untilSeconds) => {
       await guard('ban', chatId, userId)
-      await inner.ban(chatId, userId, untilSeconds)
+      return await inner.ban(chatId, userId, untilSeconds)
     }
   }
 }

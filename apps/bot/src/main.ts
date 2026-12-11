@@ -14,7 +14,7 @@ import {
   countsAgainstSender,
   shouldAutoLearn, autoLearnSource, VOTE_LEARN_STATUS, hasNetworkVoice, conversationLineFor, nsfwProfileHit,
   sexualScore, suggestiveProfileEvidence, profileHasCase,
-  voterRoster, voteEligibility, voteMayRecordDetection, voteMuteSeconds, VOTE_MUTE_LADDER_SECONDS, REPEAT_RULING_WINDOW_DAYS, reportWeight, needsRestitution, restitutionLiftsRestrictions,
+  voterRoster, voteEligibility, voteMayRecordDetection, voteMuteSeconds, VOTE_MUTE_LADDER_SECONDS, REPEAT_RULING_WINDOW_DAYS, reportWeight, needsRestitution, restitutionLiftsRestrictions, restitutableVerdict,
   mergeTenureDays,
   type VoterStanding,
   classifyUrl, strongestTelegramLink, removesSender, truncate, mediaCategoryOf,
@@ -4419,7 +4419,8 @@ const handleReport = async (message: Message, chat: Chat, reporter: Reporter, ar
     const weight = reportWeight({
       reporterTrusted,
       targetTrusted: reportPolicy.trustedUserIds.includes(target.id),
-      targetHasStanding: voteEligibility(targetStanding) === 'eligible'
+      targetHasStanding: voteEligibility(targetStanding) === 'eligible',
+      reporterEligibility: eligibility
     })
     if (weight === 'hold') await holdOnTrustedReport(chat, target, replied.id, textPreview, reporter.id)
   }
@@ -8476,7 +8477,7 @@ const handleMessage = async ({ message, isEdit, albumSiblings }: IncomingMessage
 
   if (actedVisibly && enforced) {
     void sessionPort.reset(chat.id, sender.id).catch(() => { /* best-effort */ })
-    rememberVerdict(chat.id, message.id, executed)
+    rememberVerdict(chat.id, message.id, restitutableVerdict(executed, result))
     rememberText(chat.id, message.id, normalized.text ?? '')
     rememberFacts(chat.id, message.id, factsFromSnapshot(user, {
       promoInBio: verdict.signals.some((s) => BIO_PROMO_SIGNALS.has(s.name)),

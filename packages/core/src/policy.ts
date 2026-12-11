@@ -541,6 +541,32 @@ export const restitutionLiftsRestrictions = (
   return verdict.action === 'delete' && verdict.requireCaptcha === true
 }
 
+/**
+ * The verdict to keep for a later "not spam", given what executing it did.
+ *
+ * `restitutionLiftsRestrictions` reads the action and lifts whatever is in
+ * place, whoever put it there. So the kept verdict must claim only what WE
+ * imposed. Two ways it claimed more until 2026-12-12: a mute, kick, ban or
+ * captcha that found a heavier sentence already standing wrote nothing
+ * (`stood`), and an uncertain delete whose gate stood kept `requireCaptcha`
+ * anyway — either way a ham vote then lifted an admin's own restriction.
+ */
+export const restitutableVerdict = <V extends Pick<Verdict, 'action' | 'requireCaptcha' | 'banDurationSeconds'>>(
+  verdict: V,
+  outcome: { stood: boolean; captchaRequired: boolean }
+): V => {
+  if (outcome.stood) {
+    // The message went with every person action but the captcha, which
+    // removes nothing; neither is anything for a ham vote to undo on the person.
+    const action: VerdictAction = verdict.action === 'captcha' ? 'observe' : 'delete'
+    return { ...verdict, action, requireCaptcha: false, banDurationSeconds: null }
+  }
+  if (verdict.requireCaptcha === true && !outcome.captchaRequired) {
+    return { ...verdict, requireCaptcha: false }
+  }
+  return verdict
+}
+
 export const PRESET_THRESHOLDS: Record<StrictnessPreset, PresetThresholds> = {
   soft: { ban: 0.98, mute: 0.94, kick: 0.86, delete: 0.78, grey: 0.55 },
   standard: { ban: 0.95, mute: 0.88, kick: 0.75, delete: 0.6, grey: 0.4 },

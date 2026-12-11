@@ -39,9 +39,12 @@ export interface ModerationActions {
    */
   mute(chatId: number, userId: number, untilSeconds: number, opts?: { replace?: boolean }): Promise<void | 'stands'>
   /** Remove from the chat without blocking a rejoin (ban immediately undone). */
-  kick(chatId: number, userId: number): Promise<void>
-  /** Ban for `untilSeconds`, or permanently when null. */
-  ban(chatId: number, userId: number, untilSeconds: number | null): Promise<void>
+  kick(chatId: number, userId: number): Promise<void | 'stands'>
+  /**
+   * Ban for `untilSeconds`, or permanently when null. Like `mute` and `kick`,
+   * resolves `'stands'` when a ban at least as long is already in force.
+   */
+  ban(chatId: number, userId: number, untilSeconds: number | null): Promise<void | 'stands'>
 }
 
 export interface ExecutionResult {
@@ -70,6 +73,15 @@ export interface ExecutionResult {
   skippedReason: string | null
   /** App layer must post a captcha prompt when set. */
   captchaRequired: boolean
+  /**
+   * The sentence on the PERSON was not written because one at least as heavy
+   * already stands — an admin's ban or longer mute (`'stands'`). The verdict's
+   * action then describes nothing we imposed, and a later "not spam" that lifts
+   * restrictions on the strength of it would lift that admin's sentence
+   * (2026-12-12 review). Added beside `applied`, which stays "the call
+   * succeeded", because the member is stopped either way.
+   */
+  stood: boolean
   errors: string[]
 }
 
@@ -122,7 +134,7 @@ export const applyVerdict = async (
   actions: ModerationActions
 ): Promise<ExecutionResult> => {
   const result: ExecutionResult = {
-    applied: false, deleted: null, skippedReason: null, captchaRequired: false, errors: []
+    applied: false, deleted: null, skippedReason: null, captchaRequired: false, stood: false, errors: []
   }
 
   if (verdict.action === 'none') return result
@@ -184,6 +196,7 @@ export const applyVerdict = async (
     case 'captcha': {
       const gated = await gate('mute')
       result.applied = gated.ok
+      result.stood = gated.ok && !gated.ours
       // Only a gate that actually closed is worth prompting about: a prompt
       // over a failed restriction asks the user to unlock a door that is open.
       result.captchaRequired = gated.ours
@@ -204,7 +217,9 @@ export const applyVerdict = async (
     }
     case 'kick': {
       result.deleted = await attempt('delete', () => actions.deleteMessage(target.chatId, target.messageId))
-      result.applied = await attempt('kick', () => actions.kick(target.chatId, target.userId))
+      result.applied = await attempt('kick', async () => {
+        result.stood = (await actions.kick(target.chatId, target.userId)) === 'stands'
+      })
       return result
     }
     case 'mute': {
@@ -213,14 +228,16 @@ export const applyVerdict = async (
       // hour by argument, and applying the default day to it would punish past
       // what the row and the notice both say.
       result.applied = await attempt('mute', async () => {
-        await actions.mute(target.chatId, target.userId, verdict.banDurationSeconds ?? MUTE_DURATION_SECONDS)
+        result.stood = (await actions.mute(
+          target.chatId, target.userId, verdict.banDurationSeconds ?? MUTE_DURATION_SECONDS)) === 'stands'
       })
       return result
     }
     case 'ban': {
       result.deleted = await attempt('delete', () => actions.deleteMessage(target.chatId, target.messageId))
-      result.applied = await attempt('ban', () =>
-        actions.ban(target.chatId, target.userId, verdict.banDurationSeconds))
+      result.applied = await attempt('ban', async () => {
+        result.stood = (await actions.ban(target.chatId, target.userId, verdict.banDurationSeconds)) === 'stands'
+      })
       return result
     }
   }

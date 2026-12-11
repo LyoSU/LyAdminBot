@@ -464,8 +464,18 @@ export const reportWeight = (facts: {
   reporterTrusted: boolean
   targetTrusted: boolean
   targetHasStanding: boolean
-}): ReportWeight =>
-  facts.reporterTrusted && !facts.targetTrusted && !facts.targetHasStanding ? 'hold' : 'ballot'
+  /**
+   * The reporter's own right to vote here. A trusted reporter who was since
+   * caught spamming (`known_bad`) casts no ballot, and until 2026-12-12 still
+   * held the target for an hour on their word alone.
+   */
+  reporterEligibility?: VoteEligibility
+}): ReportWeight => {
+  const disqualified = facts.reporterEligibility === 'known_bad' || facts.reporterEligibility === 'is_target'
+  return facts.reporterTrusted && !disqualified && !facts.targetTrusted && !facts.targetHasStanding
+    ? 'hold'
+    : 'ballot'
+}
 
 /**
  * Shadow: would a "no ballot where nobody votes" rule have skipped this vote?
