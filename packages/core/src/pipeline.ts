@@ -1559,6 +1559,15 @@ const evaluateCapped = async (
       if (signals[i]!.name === 'media_only') signals.splice(i, 1)
     }
   }
+  // A malware database knows this file. Only a hit is a signal: a hash it has
+  // never seen is what a freshly repackaged sample looks like too.
+  const fileScan = input.enrichment.fileScan ?? null
+  if (fileScan !== null && fileScan.verdict === 'malware') {
+    signals.push({
+      name: 'malware_file',
+      evidence: `${fileScan.family ?? 'known sample'} (${fileScan.source}, sha256 ${fileScan.sha256.slice(0, 12)}…)`
+    })
+  }
   // Written in a script the chat does not use. Every stage below this line is
   // calibrated on the chat's own language, so against an alien script they are
   // all blind at once and none of their silences means anything.

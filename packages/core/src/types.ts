@@ -259,6 +259,42 @@ export interface MessageAttachmentInfo {
     // Unknown TL constructor — normalizer must never drop media silently.
     | 'unknown'
   fileUniqueId: string | null
+  /**
+   * What the sender says the file is: its name, the MIME type the client set,
+   * and its size in bytes. Present for every file sent as a document —
+   * including those Telegram files under video, audio or voice because of an
+   * attribute, since that attribute is the sender's to set — but not for
+   * stickers or photos. Each part is null when Telegram did not carry it.
+   *
+   * Until 2026-12-12 a document reached the pipeline as `document` and nothing
+   * else, so an Android installer and a PDF were the same thing to every stage.
+   * The name is the sender's claim, not a fact about the bytes — which is
+   * exactly why it is worth reading: a name built to look like something else
+   * is itself the evidence.
+   */
+  file?: AttachmentFileInfo
+}
+
+export interface AttachmentFileInfo {
+  name: string | null
+  mime: string | null
+  size: number | null
+}
+
+/**
+ * What a malware hash database said about a file in this message.
+ *
+ * Only `malware` is a finding. `unknown` means the database has never seen the
+ * hash — which is what a freshly repackaged sample looks like too, so it is an
+ * absence of knowledge, never a clean bill.
+ */
+export interface FileScan {
+  sha256: string
+  verdict: 'malware' | 'unknown'
+  /** The malware family the database names, when it names one. */
+  family: string | null
+  /** Which database answered. */
+  source: 'malwarebazaar'
 }
 
 export interface InlineButtonInfo {
@@ -506,6 +542,13 @@ export interface Enrichment {
    * when the chat has a flood limit; absent means unknown, never zero.
    */
   senderRecentCount?: number | null
+  /**
+   * A malware hash database's answer about a risky file in this message (see
+   * `fileWorthScanning`). Null or absent when nothing was looked up, the
+   * lookup failed, or no database is configured — never a statement that the
+   * file is clean.
+   */
+  fileScan?: FileScan | null
 }
 
 // ─────────────────────── chat policy ───────────────────────

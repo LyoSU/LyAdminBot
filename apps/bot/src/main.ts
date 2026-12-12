@@ -29,6 +29,7 @@ import {
   type AccountAction, type CaptchaBlocker,
   type BotStats, type ChannelPreview, type ChatStats, type EditBaseline, type EvaluationInput, type ForwardOrigin,
   summonOf, isVoteParty,
+  readFileName,
   type MediaCategory, type PipelinePorts, type Signal, type UserSnapshot, type Verdict, type VoteBallot
 } from '@lyadmin/core'
 import {
@@ -37,7 +38,7 @@ import {
   fetchUserProfile, userHasProfilePhoto, downloadMessageImage, downloadAvatarBase64, downloadStoriesBase64, rawPhotoToBase64,
   fetchExternalBan, sourcesToQuery, resolveMentionKinds, shouldScanChannelSender,
   createChatDescriptionCache, fetchChatDescription, fetchChatMemberCount, findChatMemberByUsername,
-  createTmePreviewResolver,
+  createTmePreviewResolver, createFileScanner, hashTelegramFile, firstRiskyFile,
   avatarDhashOf, MUTE_DURATION_SECONDS, warmPeer,
   type EphemeralCommand, type ExternalBanCacheView, type IncomingMessage, type JoinRequestFacts, type MemberRemovalFacts
 } from '@lyadmin/adapters'
@@ -236,6 +237,25 @@ const chatDescriptions = createChatDescriptionCache((chatId) => fetchChatDescrip
  * 46-minute FLOOD_WAIT in production. See tme-preview.ts.
  */
 const resolveTmePreview = createTmePreviewResolver()
+
+/**
+ * Hash lookups of risky files in MalwareBazaar — see file-scan.ts. Null when
+ * no abuse.ch key is configured, which `started` reports so the layer is never
+ * off without a trace.
+ */
+const fileScanner = config.abuseChAuthKey
+  ? createFileScanner({
+      authKey: config.abuseChAuthKey,
+      hash: (media, maxBytes, signal) => hashTelegramFile(gateway.tg, media, maxBytes, signal)
+    })
+  : null
+/**
+ * Ceiling on the whole file check — download and lookup together — before the
+ * verdict goes ahead without it. Lower than the classifier's 30 s: a file the
+ * check could not finish still has its name read, and the message must not
+ * wait on a slow download to be judged.
+ */
+const FILE_SCAN_BUDGET_MS = 8000
 
 const ports = buildPorts()
 const joinRate = new JoinRateTracker()
@@ -7536,6 +7556,35 @@ const handleMessage = async ({ message, isEdit, albumSiblings }: IncomingMessage
     : null
   const photoBase64 = messageImage?.base64 ?? null
 
+  /**
+   * A risky file (an installer, a page, a disguised name) from a newish sender
+   * is hashed and looked up — the first risky part of the album, with that
+   * part's own media. Bounded by `FILE_SCAN_BUDGET_MS`, after which the
+   * download itself is aborted; a timeout is recorded in the decision's meta
+   * and judged as "not looked up", never as clean.
+   */
+  const riskyFile = newish && fileScanner ? firstRiskyFile([message, ...albumSiblings]) : null
+  const fileScanStartedAt = Date.now()
+  const fileScanOutcome = riskyFile && fileScanner
+    ? await (async () => {
+        const abort = new AbortController()
+        const timer = setTimeout(() => abort.abort(), FILE_SCAN_BUDGET_MS)
+        timer.unref()
+        try {
+          return await fileScanner.scan(riskyFile.key, riskyFile.media, riskyFile.size, abort.signal)
+        } finally {
+          clearTimeout(timer)
+        }
+      })()
+    : null
+  if (fileScanOutcome !== null && fileScanOutcome.status !== 'miss') {
+    log.info('file_scan', {
+      chatId: chat.id, messageId: message.id, userId: sender.id,
+      status: fileScanOutcome.status, ms: Date.now() - fileScanStartedAt,
+      ...(fileScanOutcome.scan ? { family: fileScanOutcome.scan.family ?? undefined } : {})
+    })
+  }
+
   // Profile media — newish senders only (this gate is what makes
   // nsfw_avatar/nsfw_stories new-account signals). Avatar reuses bytes cached
   // at join when fresh; stories are best-effort (user-only surface).
@@ -7752,6 +7801,7 @@ const handleMessage = async ({ message, isEdit, albumSiblings }: IncomingMessage
       storyBase64,
       llmClearedAgoMs: userSender ? clearanceAgoMs(chat.id, userSender.id) : null,
       mediaCadence,
+      fileScan: fileScanOutcome?.scan ?? null,
       // Counted only where the chat set a limit, and never for an edit: an
       // edit is the same message again, not one more of them.
       senderRecentCount: policy.filters?.flood && !isEdit
@@ -7778,6 +7828,20 @@ const handleMessage = async ({ message, isEdit, albumSiblings }: IncomingMessage
   // Persisted with the decision, so a weak answer on a picture can be read
   // against what the picture was.
   if (messageImage) verdict.meta['messageImage'] = messageImage.source
+  // What files the message carried and what the hash lookup said, so the file
+  // signals (2026-12-12, no prior measurement) can be read against outcomes:
+  // extensions, the first declared MIME and size only — never the name, which
+  // may be someone's private document title.
+  const declaredFiles = normalized.attachments.flatMap((a) =>
+    a.file ? [{ file: a.file, reading: readFileName(a.file) }] : [])
+  if (declaredFiles.length > 0) {
+    verdict.meta['fileExt'] = [...new Set(declaredFiles.map((f) => f.reading.extension ?? '-'))].slice(0, 5).join(',')
+    const first = declaredFiles[0]!.file
+    if (first.mime !== null) verdict.meta['fileMime'] = first.mime.slice(0, 80)
+    if (first.size !== null) verdict.meta['fileSize'] = first.size
+    if (declaredFiles.some((f) => f.reading.disguise !== null)) verdict.meta['fileDisguised'] = true
+  }
+  if (fileScanOutcome !== null) verdict.meta['fileScan'] = fileScanOutcome.status
   if (verdict !== judged) {
     log.info('channel_recidivist', {
       chatId: chat.id, chat: chat.title ?? undefined, userId: sender.id,
@@ -9617,7 +9681,11 @@ const main = async (): Promise<void> => {
   const self = await gateway.start()
   selfId = self.id
   selfUsername = self.username
-  log.info('started', { username: self.username, id: self.id })
+  log.info('started', {
+    username: self.username, id: self.id,
+    // Off without a key; the name-based file signals run either way.
+    fileHashLookup: fileScanner !== null
+  })
 
   // Populate the Telegram command menu (slash button + autocomplete). Fire and
   // forget — it self-swallows errors and must not delay readiness.

@@ -360,13 +360,20 @@ export const OBSERVED_REPETITION_SIGNALS: ReadonlySet<string> = new Set([
  * them held below 0.95 by `capLoneWord` and so left standing; 9 labels on such
  * texts, all spam. Listed here it keeps those deletes and keeps
  * `holdOnChatRuling` from holding them; the deterministic rules never read it.
+ *
+ * `disguised_filename` and `malware_file` joined on 2026-12-12: a file whose
+ * name is built to hide what it is, and one a malware database knows. No chat
+ * tolerates either, and neither restates the classifier, which never sees the
+ * file. `executable_file` stays off the list — a tech chat may well tolerate
+ * shared installers.
  */
 export const OUTSIDE_EVIDENCE_SIGNALS: ReadonlySet<string> = new Set([
   'signature_candidate_match', 'vector_similar_spam', 'fresh_account',
   'prior_spam_detections', 'external_ban', 'fresh_external_ban', 'avatar_recently_set',
   'sole_avatar_replaced', 'avatar_shared_with_account', 'avatar_shared_with_accounts',
   'private_invite_in_bio', 'promo_in_linked_channel', 'custom_emoji_heavy', 'mixed_script_word',
-  'url_shortener', 'internal_link_only', 'invisible_in_name', 'sample_offer'
+  'url_shortener', 'internal_link_only', 'invisible_in_name', 'sample_offer',
+  'disguised_filename', 'malware_file'
 ] satisfies SignalName[])
 
 /**

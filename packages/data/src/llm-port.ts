@@ -61,7 +61,7 @@
 import { sniffImageMime } from './image-mime.js'
 import { randomBytes, createHash } from 'node:crypto'
 import type { EvaluationInput, LlmPort, LlmVerdict, MessageObservations } from '@lyadmin/core'
-import { extractBioSignals, isDistinctive, LLM_REASON_CODES, toWellFormed, truncate } from '@lyadmin/core'
+import { extractBioSignals, isDistinctive, LLM_REASON_CODES, readFileName, toWellFormed, truncate } from '@lyadmin/core'
 import { foldConfusables, normalizeLight } from './hashing.js'
 import type { MongoStore } from './mongo.js'
 
@@ -335,7 +335,11 @@ export const contextDigest = (input: EvaluationInput): string => {
     links,
     buttons,
     msg.forward?.kind ?? '-',
-    msg.attachments.map((a) => a.kind).sort().join(','),
+    // A document's extension is part of the question: an answer given about a
+    // PDF must not be served back for an installer.
+    msg.attachments.map((a) => a.file?.name
+      ? `${a.kind}:${readFileName(a.file).extension ?? '-'}`
+      : a.kind).sort().join(','),
     msg.guestBot ? 'guest' : '-',
     msg.isEdit && !isBareEdit(msg) ? 'edit' : '-',
     // Three states, not two. A channel comment has `replyTo: null`, so this slot
@@ -1011,7 +1015,18 @@ export const buildUserContent = (
     facts.push(`custom emoji render as: ${untrusted(msg.customEmoji.map((e) => e.alt).join(''), 120)}`)
   }
   if (msg.attachments.length > 0) {
-    facts.push(`attachments: ${msg.attachments.map((a) => a.kind).join(', ')}`)
+    // A document's declared name and type (2026-12-12). Without them the model
+    // read an Android installer as the word "document" beside an innocent
+    // caption, and a caption is exactly what such a file is dressed in.
+    const described = msg.attachments.slice(0, 5).map((a) => {
+      if (!a.file) return a.kind
+      const parts = [
+        a.file.name !== null ? `named ${untrusted(a.file.name, 80)}` : null,
+        a.file.mime !== null ? `declared ${untrusted(a.file.mime, 60)}` : null
+      ].filter((p): p is string => p !== null)
+      return parts.length > 0 ? `${a.kind} (${parts.join(', ')})` : a.kind
+    })
+    facts.push(`attachments: ${described.join(', ')}`)
   }
   // Said in the facts as well as the system prompt: the image is otherwise the
   // one part of the message nothing in the user turn points at (2026-10-31 —

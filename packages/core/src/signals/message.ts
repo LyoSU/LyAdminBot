@@ -11,6 +11,7 @@ import { isEmojiOnly, stripInvisible, truncate } from '../text/normalize.js'
 import { foldConfusables } from '../text/confusables.js'
 import { confusableScriptMix } from '../text/script.js'
 import { classifyUrl, sameDestination, withoutUrls } from './urls.js'
+import { extractFileSignals } from './file.js'
 
 const LONG_TEXT_THRESHOLD = 200
 const SHORT_TEXT_THRESHOLD = 50
@@ -352,6 +353,7 @@ export const extractMessageSignals = (msg: NormalizedMessage): Signal[] => {
   if (attachmentKinds.has('giveaway')) signals.push({ name: 'giveaway_media' })
   if (attachmentKinds.has('story')) signals.push({ name: 'story_share' })
   if (attachmentKinds.has('unknown')) signals.push({ name: 'unknown_media' })
+  signals.push(...extractFileSignals(msg))
 
   // ── suspicious: delivery & edits ───────────────────────────────────
 

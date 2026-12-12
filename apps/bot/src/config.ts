@@ -24,6 +24,12 @@ export interface BotConfig {
    * ephemeral path talks to an API surface we cannot verify from the code.
    */
   ephemeralCaptcha: boolean
+  /**
+   * abuse.ch `Auth-Key` for MalwareBazaar hash lookups of risky files. Free,
+   * from auth.abuse.ch. Null turns the lookup off; the name-based file signals
+   * work either way.
+   */
+  abuseChAuthKey: string | null
 }
 
 /** Env booleans: only an explicit "false"/"0" turns a defaulted-on flag off. */
@@ -79,5 +85,6 @@ export const loadConfig = (): BotConfig => ({
   // that does not take this one — see `OpenRouterConfig.temperature`. Set it only
   // for a sampling model that lists `temperature` in OpenRouter's GET /models.
   llmTemperature: numberOrNull('LLM_TEMPERATURE'),
-  ephemeralCaptcha: enabled('EPHEMERAL_CAPTCHA', true)
+  ephemeralCaptcha: enabled('EPHEMERAL_CAPTCHA', true),
+  abuseChAuthKey: process.env['ABUSE_CH_AUTH_KEY']?.trim() || null
 })

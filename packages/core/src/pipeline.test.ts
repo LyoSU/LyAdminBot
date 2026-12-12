@@ -5286,6 +5286,33 @@ describe('repeated_media_cadence — the same file on a timer (2026-10-31)', () 
   })
 })
 
+describe('malware_file — a malware database knows the file (2026-12-12)', () => {
+  const apk = [{
+    kind: 'document' as const, fileUniqueId: 'f1',
+    file: { name: 'photo.apk', mime: 'application/vnd.android.package-archive', size: 4_000_000 }
+  }]
+  const names = (v: { signals: { name: string }[] }) => v.signals.map((s) => s.name)
+  const scan = (verdict: 'malware' | 'unknown') =>
+    ({ sha256: 'b'.repeat(64), verdict, family: verdict === 'malware' ? 'SpyNote' : null, source: 'malwarebazaar' as const })
+
+  it('is raised on a hit, with the family in the evidence', async () => {
+    const v = await evaluateMessage(makeInput({
+      msg: { text: '', attachments: apk }, user: newcomer, enrichment: { fileScan: scan('malware') }
+    }), {})
+    expect(names(v)).toContain('malware_file')
+    expect(v.signals.find((s) => s.name === 'malware_file')?.evidence).toMatch(/^SpyNote \(malwarebazaar/)
+    expect(v.action).not.toBe('none')
+  })
+
+  it('an unknown hash is not a finding either way', async () => {
+    const v = await evaluateMessage(makeInput({
+      msg: { text: '', attachments: apk }, user: newcomer, enrichment: { fileScan: scan('unknown') }
+    }), {})
+    expect(names(v)).not.toContain('malware_file')
+    expect(names(v)).toContain('executable_file')
+  })
+})
+
 describe('media_only discount is earned by a clean look', () => {
   const sticker = [{ kind: 'sticker' as const, fileUniqueId: 'u1' }]
   const run = (

@@ -245,7 +245,10 @@ describe('signal catalogue', () => {
    */
   const REMOVES_SENDER_ALONE: SignalName[] = [
     'scam_flag', 'fake_flag', 'unofficial_client_risk', 'edit_injected_invisibles',
-    'many_url_buttons', 'hidden_url', 'invisible_in_word', 'greek_homoglyph_word'
+    'many_url_buttons', 'hidden_url', 'invisible_in_word', 'greek_homoglyph_word',
+    // 2026-12-12: a file name built to hide a program, and a file a malware
+    // database knows — deception by construction and a fact about the bytes.
+    'disguised_filename', 'malware_file'
   ]
 
   it('the signals that alone justify removing the sender are exactly the intended ones', () => {

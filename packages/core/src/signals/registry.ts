@@ -50,7 +50,7 @@ export type SignalKind = 'evidence' | 'shape' | 'trust'
 
 export type SignalGroupName =
   | 'newness' | 'profile_promo' | 'profile_nsfw' | 'external_ban_source' | 'promo_urls'
-  | 'burst' | 'profile_reuse'
+  | 'burst' | 'profile_reuse' | 'malicious_file'
 
 export interface SignalSpec {
   /**
@@ -223,7 +223,14 @@ export const SIGNAL_GROUPS: Record<SignalGroupName, { cap: number }> = {
    * `profile_nsfw` argument (an avatar and a story are not two observations of
    * one person posting explicit imagery) applied to conduct.
    */
-  burst: { cap: 1.2 }
+  burst: { cap: 1.2 },
+  /**
+   * Three readings of one file: it runs code, its name hides that, a malware
+   * database knows its hash. The last one is the fact the other two point at,
+   * so the group is capped at its weight — a known sample in a disguised name
+   * is not a stronger case than a known sample.
+   */
+  malicious_file: { cap: 3.5 }
 }
 
 export const SIGNALS = {
@@ -283,6 +290,38 @@ export const SIGNALS = {
   giveaway_media: { weight: 1.0, kind: 'evidence', promo: true },
   story_share: { weight: 0.8, kind: 'evidence' },
   unknown_media: { weight: 0.3, kind: 'evidence' },
+  /**
+   * Files, read by declared name and type and by hash (2026-12-12, see
+   * `signals/file.ts`). No production measurement yet: until this date a
+   * document's name never reached the pipeline, so nothing could be replayed.
+   * Weights are set by what each fact can and cannot establish, and are to be
+   * read against `meta.fileExt`, `meta.fileDisguised` and `meta.fileScan` after two weeks.
+   *
+   * `executable_file` 1.2: an installer or a double-click script. Decisive
+   * about the message, short of removing the person alone — a tech chat swaps
+   * mod APKs, and a regular doing so never reaches the score anyway.
+   */
+  executable_file: { weight: 1.2, kind: 'evidence', group: 'malicious_file' },
+  /**
+   * 2.0, highRisk: a name built to hide what the file is — a decoy inner
+   * extension, a direction override, a blank run pushing the real extension
+   * out of view, an installer declared as a picture. Deception by
+   * construction, the same standing as `hidden_url`.
+   */
+  disguised_filename: {
+    weight: 2.0, kind: 'evidence', group: 'malicious_file', highRisk: true
+  },
+  /**
+   * 3.5, highRisk: a malware database (MalwareBazaar) knows this file's
+   * SHA-256. A fact about the bytes rather than a reading of them, and the
+   * only file signal that alone clears the bar for removing the sender.
+   */
+  malware_file: { weight: 3.5, kind: 'evidence', group: 'malicious_file', highRisk: true },
+  /** 1.2: an archive sent with its password in the caption — the contents
+   * are encrypted so that no scanner, ours or the recipient's, can see in. */
+  locked_archive: { weight: 1.2, kind: 'evidence' },
+  /** 1.0: a web page or SVG sent as a file — a phishing form that needs no link. */
+  html_attachment: { weight: 1.0, kind: 'evidence' },
   guest_bot_delivery: { weight: 0.8, kind: 'evidence' },
   edited_message: { weight: 0.2, kind: 'evidence' },
   /**

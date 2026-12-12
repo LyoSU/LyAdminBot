@@ -811,3 +811,18 @@ describe('message telemetry', () => {
     expect(n.telemetry).toMatchObject({ externalReply: null, externalReplyMedia: false, quoteLength: 3 })
   })
 })
+
+describe('documentFileInfo — what the sender says a file is (2026-12-12)', () => {
+  it('reads name, MIME and size from a high-level document', async () => {
+    const { documentFileInfo } = await import('./normalize.js')
+    expect(documentFileInfo({ fileName: 'a.apk', mimeType: 'application/vnd.android.package-archive', fileSize: 12 }))
+      .toEqual({ name: 'a.apk', mime: 'application/vnd.android.package-archive', size: 12 })
+  })
+
+  it('turns anything missing or malformed into null instead of failing', async () => {
+    const { documentFileInfo } = await import('./normalize.js')
+    expect(documentFileInfo(null)).toEqual({ name: null, mime: null, size: null })
+    expect(documentFileInfo({ fileName: '', mimeType: 7, fileSize: -1 })).toEqual({ name: null, mime: null, size: null })
+    expect(documentFileInfo({ fileSize: { toNumber: () => 42 } }).size).toBe(42)
+  })
+})

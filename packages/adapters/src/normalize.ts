@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto'
 import type { Message } from '@mtcute/node'
 import { Chat, User } from '@mtcute/node'
 import type { tl } from '@mtcute/node'
-import type { EditBaseline, MessageAttachmentInfo, MessageTelemetry, NormalizedMessage } from '@lyadmin/core'
+import type { AttachmentFileInfo, EditBaseline, MessageAttachmentInfo, MessageTelemetry, NormalizedMessage } from '@lyadmin/core'
 import { truncate } from '@lyadmin/core'
 
 export interface NormalizeContext {
@@ -188,6 +188,31 @@ const DOCUMENT_TYPE_TO_KIND: Record<string, MessageAttachmentInfo['kind']> = {
   document: 'document'
 }
 
+/**
+ * Name, MIME type and size of a document, as the sender's client declared them.
+ *
+ * Read structurally from the high-level media object (mtcute `Document`): each
+ * part that is missing or of the wrong type becomes null rather than failing
+ * the message, because a malformed file attribute must never cost the
+ * pipeline the rest of what the message says.
+ */
+export const documentFileInfo = (media: unknown): AttachmentFileInfo => {
+  const m = (media ?? {}) as { fileName?: unknown; mimeType?: unknown; fileSize?: unknown }
+  const text = (v: unknown): string | null => (typeof v === 'string' && v.length > 0 ? v : null)
+  return { name: text(m.fileName), mime: text(m.mimeType), size: byteCount(m.fileSize) }
+}
+
+/** A TL `long` arrives as a `Long` object in raw constructors and as a number
+ * in high-level ones; either becomes a number, anything else null. */
+const byteCount = (v: unknown): number | null => {
+  const n = typeof v === 'number'
+    ? v
+    : typeof v === 'object' && v !== null && typeof (v as { toNumber?: unknown }).toNumber === 'function'
+      ? (v as { toNumber: () => number }).toNumber()
+      : NaN
+  return Number.isFinite(n) && n >= 0 ? n : null
+}
+
 const mapMedia = (msg: Message): { attachments: MessageAttachmentInfo[]; extraText: string[]; previewUrl: string | null } => {
   const raw = msg.raw._ === 'message' ? msg.raw.media : undefined
   if (!raw || raw._ === 'messageMediaEmpty') {
@@ -215,7 +240,13 @@ const mapMedia = (msg: Message): { attachments: MessageAttachmentInfo[]; extraTe
         if (media.isRound) kind = 'video_note'
         else if (media.isAnimation) kind = 'animation'
       }
-      return { attachments: one(kind), extraText: [], previewUrl: null }
+      const attachment: MessageAttachmentInfo = { kind, fileUniqueId }
+      // Every document but a sticker carries its declared name: the video or
+      // audio attribute that decides `kind` is the sender's to set, and an
+      // installer sent with one used to arrive as `video` with no name at all
+      // (review 2026-12-12).
+      if (media?.type !== 'sticker') attachment.file = documentFileInfo(msg.media)
+      return { attachments: [attachment], extraText: [], previewUrl: null }
     }
     case 'messageMediaContact':
       // A contact card is how a phone number and a name reach the chat without
@@ -438,7 +469,18 @@ const richMessageContent = (
         : mime.startsWith('video/') ? 'video'
           : mime.startsWith('audio/') ? 'audio'
             : 'document'
-    attachments.push({ kind, fileUniqueId: null })
+    const attachment: MessageAttachmentInfo = { kind, fileUniqueId: null }
+    if (doc._ === 'document') {
+      const nameAttr = doc.attributes.find((a) => a._ === 'documentAttributeFilename')
+      attachment.file = {
+        name: nameAttr && nameAttr._ === 'documentAttributeFilename' && nameAttr.fileName.length > 0
+          ? nameAttr.fileName
+          : null,
+        mime: mime.length > 0 ? mime : null,
+        size: byteCount(doc.size)
+      }
+    }
+    attachments.push(attachment)
   }
 
   return { texts, urls, attachments, inlineButtons, mentions, customEmoji }

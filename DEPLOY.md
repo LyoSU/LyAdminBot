@@ -26,6 +26,7 @@
 |---|---|
 | `OPENAI_API_KEY` | модерація + вектори (embeddings) |
 | `OPENROUTER_API_KEY` | LLM-ескалація сірої зони |
+| `ABUSE_CH_AUTH_KEY` | пошук хешу ризикових файлів у MalwareBazaar (безкоштовний ключ з auth.abuse.ch); без нього працюють лише сигнали за назвою файлу |
 | `QDRANT_URL`, `QDRANT_API_KEY` | семантичний пошук спаму |
 | `LLM_MODEL` | override класифікатора (є дефолт). Старі `LLM_CHEAP_MODEL` / `LLM_STRONG_MODEL` читаються як fallback — поділу на тіри більше немає |
 | `LLM_REQUIRE_SCHEMA` | маршрутизувати лише на ендпоінти, що дотримують схему вердикту (`provider.require_parameters`). Увімкнено за замовчуванням; `false` — якщо в моделі такого ендпоінта немає, інакше класифікатор стане недоступним |
