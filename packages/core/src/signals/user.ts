@@ -290,6 +290,42 @@ const findNamePromo = (user: UserSnapshot): string | null => {
   return null
 }
 
+/** New to us: watched for under a month, or barely any standing across our chats. */
+const isLocallyNewUser = (user: UserSnapshot): boolean => {
+  const tenure = tenureDays(user)
+  return (tenure !== null && tenure <= SLEEPER_LOCAL_MAX_DAYS) ||
+    (user.messagesGlobal !== null && user.messagesGlobal <= NEW_GLOBALLY_MAX)
+}
+
+/**
+ * How many days the current avatar had been up when the bot first saw the
+ * account — returned only where that was inside the freshness window and the
+ * window has since closed. `null` everywhere else, including wherever
+ * `avatar_recently_set` still fires.
+ *
+ * `avatar_recently_set` measures the avatar against today, so a farm the
+ * pipeline held on arrival loses its shape a week later with nothing about it
+ * changed. 2026-12-14: one account held three times in one chat on a nude
+ * avatar and no other case, then six days later in another chat the same
+ * avatar was eight days old, the signal was gone, the score fell 0.65 to 0.31
+ * and the classifier cleared the sentence. Measuring against first sighting
+ * keeps "dressed for arrival" a fact about the arrival.
+ *
+ * Shadow only (`shadowFarmAtArrival`): the avatar date is not stored on
+ * decisions, so there was nothing to replay this against.
+ */
+export const avatarFreshAtArrival = (user: UserSnapshot): number | null => {
+  const setAgo = user.avatars?.latestSetDaysAgo ?? null
+  const seenAgo = user.localAgeDays
+  if (setAgo === null || seenAgo === null) return null
+  if (setAgo <= AVATAR_FRESH_MAX_DAYS) return null
+  // Set after we first saw the account counts as fresh on arrival too (0).
+  const upAtArrival = Math.max(0, setAgo - seenAgo)
+  if (upAtArrival > AVATAR_FRESH_MAX_DAYS) return null
+  if (!isLocallyNewUser(user)) return null
+  return upAtArrival
+}
+
 export const extractUserSignals = (user: UserSnapshot, now = Date.now()): Signal[] => {
   const signals: Signal[] = []
 
@@ -415,9 +451,7 @@ export const extractUserSignals = (user: UserSnapshot, now = Date.now()): Signal
   const vouchedOverTime = established &&
     tenure !== null && tenure >= ESTABLISHED_MIN_TENURE_DAYS
 
-  const isLocallyNew =
-    (tenure !== null && tenure <= SLEEPER_LOCAL_MAX_DAYS) ||
-    (user.messagesGlobal !== null && user.messagesGlobal <= NEW_GLOBALLY_MAX)
+  const isLocallyNew = isLocallyNewUser(user)
 
   // The age prediction carries an uncertainty interval, and the two signals
   // want OPPOSITE ends of it — see each one below. (2026-08 audit: the tail of

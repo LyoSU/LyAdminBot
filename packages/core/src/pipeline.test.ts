@@ -343,6 +343,53 @@ describe('evaluateMessage — a clean reading does not unfind a farm', () => {
       expect(member.action).toBe('none')
     })
 
+    /**
+     * 2026-12-14: the same account held on arrival, met again a week later in
+     * another chat. The avatar is now past the window measured from today, so
+     * the live hold no longer sees the shape; the shadow measures from first
+     * sighting and says what the hold would have done. Nothing else changes.
+     */
+    describe('an avatar that aged past the window after we first saw it', () => {
+      const run = (user: Record<string, unknown>) => evaluateMessage(makeInput({
+        msg: sentence,
+        user: { ...farmShaped, ...user },
+        policy: { captchaEnabled: true },
+        enrichment: { avatarBase64: 'AAAA', personalChannelId: 42 }
+      }), { moderation: suggestive, llm: cleared })
+
+      it('changes nothing and stamps the hold it would have been', async () => {
+        const v = await run({ avatars: { count: 1, latestSetDaysAgo: 9 }, localAgeDays: 6 })
+        expect(v.signals.map((s) => s.name)).not.toContain('avatar_recently_set')
+        expect(v.action).toBe('none')
+        expect(v.meta['avatarUpAtArrival']).toBe(3)
+        expect(v.meta['shadowFarmAtArrival']).toBe('network')
+        expect(typeof v.meta['farmAtArrivalScore']).toBe('number')
+      })
+
+      it('says a member could have been asked', async () => {
+        const v = await run({ avatars: { count: 1, latestSetDaysAgo: 9 }, localAgeDays: 6, isParticipant: true })
+        expect(v.action).toBe('none')
+        expect(v.meta['shadowFarmAtArrival']).toBe('askable')
+      })
+
+      it('stamps nothing where the avatar was already old when we first saw the account', async () => {
+        const v = await run({ avatars: { count: 1, latestSetDaysAgo: 30 }, localAgeDays: 6 })
+        expect(v.meta['shadowFarmAtArrival']).toBeUndefined()
+        expect(v.meta['avatarUpAtArrival']).toBeUndefined()
+      })
+
+      it('stamps nothing while the live hold still sees the shape', async () => {
+        const v = await run({})
+        expect(v.reasonCode).toBe('profile_farm_unreachable')
+        expect(v.meta['shadowFarmAtArrival']).toBeUndefined()
+      })
+
+      it('stamps nothing when we never recorded a first sighting', async () => {
+        const v = await run({ avatars: { count: 1, latestSetDaysAgo: 9 }, localAgeDays: null })
+        expect(v.meta['shadowFarmAtArrival']).toBeUndefined()
+      })
+    })
+
     it('a picture set long ago is not the shape', async () => {
       const v = await evaluateMessage(makeInput({
         msg: sentence,

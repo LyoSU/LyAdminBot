@@ -19,7 +19,7 @@ import type { EvaluationInput, Signal, Verdict, VerdictAction, DecidedBy } from 
 import type { BurstEntry, LlmVerdict, MessageObservations, PipelinePorts } from './ports.js'
 import { extractMessageSignals } from './signals/message.js'
 import {
-  extractUserSignals, tenureDays, hasHardAccountVerdict, isStaleExternalBan,
+  extractUserSignals, tenureDays, hasHardAccountVerdict, isStaleExternalBan, avatarFreshAtArrival,
   ESTABLISHED_MIN_MESSAGES, ESTABLISHED_MIN_IN_CHAT, ESTABLISHED_MIN_TENURE_DAYS
 } from './signals/user.js'
 import { profileHasCase } from './signals/account-verdict.js'
@@ -840,6 +840,32 @@ const evaluateCapped = async (
    *    `promo_in_message_link` = 3.0, over the 2.0 bar, and an admin undid it
    *    31 seconds later.
    */
+  /**
+   * Shadow, 2026-12-14: what the farm hold would have done had the avatar's
+   * freshness been measured at first sighting rather than today — see
+   * `avatarFreshAtArrival`. Writes `avatarUpAtArrival` and
+   * `shadowFarmAtArrival` (`network` / `captcha_off` would hold; `askable`,
+   * `below_grey`, `no_case` would not). Changes nothing.
+   */
+  const stampFarmAtArrival = (
+    signals: readonly Signal[], scoring?: Parameters<typeof scoreSignals>[1]
+  ): void => {
+    if (isFarmShapedProfile(signals)) return
+    const upAtArrival = avatarFreshAtArrival(input.user)
+    if (upAtArrival === null) return
+    const shaped: Signal[] = [...signals, { name: 'avatar_recently_set' }]
+    if (!isFarmShapedProfile(shaped)) return
+    meta['avatarUpAtArrival'] = Math.round(upAtArrival)
+    if (!profileHasCase(shaped)) { meta['shadowFarmAtArrival'] = 'no_case'; return }
+    // Rescored: the missing signal is what pulled the live score down.
+    const score = scoreSignals(shaped, scoring).pSpam
+    meta['farmAtArrivalScore'] = Number(score.toFixed(4))
+    const grey = (PRESET_THRESHOLDS[input.policy.preset] ?? PRESET_THRESHOLDS.standard).grey
+    if (score < grey) { meta['shadowFarmAtArrival'] = 'below_grey'; return }
+    const via = farmHoldVia(captchaBlockers(policyInputFor(score, shaped)), shaped)
+    meta['shadowFarmAtArrival'] = via ?? 'askable'
+  }
+
   /** Which population a hold in a captcha-off chat came from, for the audit. */
   const stampHeldDespiteCaptchaOff = (
     blockers: readonly string[], signals: readonly { name: string }[]
@@ -871,7 +897,11 @@ const evaluateCapped = async (
    * No ballot, for that branch's reason: the profile did not buy one.
    */
   const holdUnnamedFarm = (verdict: Verdict, score: number): Verdict => {
-    if (!isFarmShapedProfile(verdict.signals) || !profileHasCase(verdict.signals)) return verdict
+    if (!isFarmShapedProfile(verdict.signals)) {
+      stampFarmAtArrival(verdict.signals)
+      return verdict
+    }
+    if (!profileHasCase(verdict.signals)) return verdict
     const grey = (PRESET_THRESHOLDS[input.policy.preset] ?? PRESET_THRESHOLDS.standard).grey
     if (score < grey) return verdict
     const blockers = captchaBlockers(policyInputFor(score, verdict.signals))
@@ -2296,6 +2326,7 @@ const evaluateCapped = async (
      * switch does not unmake it for a sender it could not have asked. An hour, the message with it, an admin's
      * tap to undo, and no ballot — the argument above against one stands.
      */
+    stampFarmAtArrival(signals, { suspendProfileAnsweringDiscounts: true })
     const abstainVia = isFarmShapedProfile(signals) ? farmHoldVia(blockers, signals) : null
     if (deserved && hasCase && abstainVia !== null) {
       if (abstainVia === 'captcha_off') stampHeldDespiteCaptchaOff(blockers, signals)

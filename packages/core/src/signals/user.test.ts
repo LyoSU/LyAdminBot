@@ -3,7 +3,7 @@ import fc from 'fast-check'
 import type { UserSnapshot } from '../types.js'
 import { contentEvidence, mayRemoveSender } from '../score.js'
 import { isTrustSignal } from './registry.js'
-import { extractUserSignals, hasHardAccountVerdict, hasBanGradeAccountVerdict, isStaleExternalBan, STALE_EXTERNAL_BAN_DAYS
+import { avatarFreshAtArrival, extractUserSignals, hasHardAccountVerdict, hasBanGradeAccountVerdict, isStaleExternalBan, STALE_EXTERNAL_BAN_DAYS
 } from './user.js'
 
 const makeUser = (overrides: Partial<UserSnapshot> = {}): UserSnapshot => ({
@@ -678,5 +678,39 @@ describe('stale external listings', () => {
 
   it('keeps emitting the listing itself, so the score still weighs it', () => {
     expect(extractUserSignals(listed(992), now).map((x) => x.name)).toContain('external_ban')
+  })
+})
+
+describe('avatarFreshAtArrival', () => {
+  const newish = { localAgeDays: 6, messagesGlobal: 1, messagesInChat: 1 }
+  const at = (setAgo: number | null, extra: Partial<UserSnapshot> = {}) =>
+    avatarFreshAtArrival(makeUser({ ...newish, avatars: { count: 1, latestSetDaysAgo: setAgo }, ...extra }))
+
+  it('is the days the avatar had been up at first sighting, once today\'s window has closed', () => {
+    expect(at(9)).toBe(3)
+    expect(at(13)).toBe(7)
+    expect(at(14)).toBeNull()
+  })
+
+  it('is silent while the live signal still fires, and on unknown clocks', () => {
+    expect(at(7)).toBeNull()
+    expect(at(null)).toBeNull()
+    expect(at(9, { localAgeDays: null })).toBeNull()
+  })
+
+  it('never fires together with avatar_recently_set, and stays inside the window', () => {
+    fc.assert(fc.property(
+      fc.double({ min: 0, max: 400, noNaN: true }), fc.double({ min: 0, max: 400, noNaN: true }),
+      fc.integer({ min: 0, max: 5000 }),
+      (setAgo, seenAgo, global) => {
+        const user = makeUser({ localAgeDays: seenAgo, messagesGlobal: global, messagesInChat: 1,
+          avatars: { count: 1, latestSetDaysAgo: setAgo } })
+        const up = avatarFreshAtArrival(user)
+        if (up === null) return
+        expect(up).toBeGreaterThanOrEqual(0)
+        expect(up).toBeLessThanOrEqual(7)
+        expect(extractUserSignals(user).map((s) => s.name)).not.toContain('avatar_recently_set')
+      }
+    ))
   })
 })
