@@ -40,7 +40,7 @@ import {
   createChatDescriptionCache, fetchChatDescription, fetchChatMemberCount, findChatMemberByUsername,
   createTmePreviewResolver, createFileScanner, hashTelegramFile, firstRiskyFile,
   avatarDhashOf, MUTE_DURATION_SECONDS, warmPeer,
-  type EphemeralCommand, type ExternalBanCacheView, type IncomingMessage, type JoinRequestFacts, type MemberRemovalFacts
+  type EphemeralCommand, type ExternalBanCacheView, type IncomingMessage, type JoinEntryFacts, type JoinRequestFacts, type MemberRemovalFacts
 } from '@lyadmin/adapters'
 import {
   MongoStore, MongoSignaturePort, MongoForwardPort, QdrantVectorPort,
@@ -6927,17 +6927,24 @@ const renderStatsCard = async (
  * door ban replies to and the arrival purge removes. Where no line comes, this
  * is the only way the bot learns of the newcomer before they post.
  */
-const handleMemberJoin = async (chat: Chat, user: User): Promise<void> => {
+const handleMemberJoin = async (chat: Chat, user: User, entry: JoinEntryFacts | null = null): Promise<void> => {
   if (chat.chatType !== 'supergroup' && chat.chatType !== 'group') return
   if (user.id === selfId || user.isBot) return
   await new Promise((resolve) => setTimeout(resolve, JOIN_LINE_GRACE_MS))
-  if (!joinWitness.claim(chat.id, user.id, 'member')) return
+  // Shadow (2026-12-17): how the member came in goes on the arrival whichever
+  // report of the join recorded it. Only the member update carries it.
+  const noteEntry = (): void => {
+    if (entry === null) return
+    void store.noteJoinEntry(chat.id, user.id, { ...entry }).catch(() => { /* best-effort */ })
+  }
+  if (!joinWitness.claim(chat.id, user.id, 'member')) { noteEntry(); return }
   const rate = joinRate.note(chat.id, 1, [user.id])
   if (rate.started) {
     log.info('join_surge', { chatId: chat.id, count: rate.total, windowMs: JOIN_WINDOW_MS })
     void maybeSendJoinSurgeAlert(chat).catch(() => { /* best-effort */ })
   }
   await recordArrivals(chat, [user], 0).catch(() => { /* best-effort */ })
+  noteEntry()
   void screenJoiners(chat, [user], 0).catch(() => { /* best-effort */ })
 }
 
@@ -9654,7 +9661,7 @@ const main = async (): Promise<void> => {
   gateway.onMessage(handleMessage)
   gateway.onEphemeralCommand(handleEphemeralCommand)
   // Detached: the grace wait must not hold up the updates behind it.
-  gateway.onMemberJoin(async (chat, user) => { void handleMemberJoin(chat, user).catch(() => { /* best-effort */ }) })
+  gateway.onMemberJoin(async (chat, user, entry) => { void handleMemberJoin(chat, user, entry).catch(() => { /* best-effort */ }) })
   // Shadow only (2026-10-14): fire-and-forget like the member update, so a
   // burst of requests never sits in front of anything else the dispatcher holds.
   gateway.onJoinRequest(async (request) => { void handleJoinRequest(request).catch(() => { /* best-effort */ }) })

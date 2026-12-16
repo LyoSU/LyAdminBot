@@ -3161,6 +3161,18 @@ export class MongoStore {
     )
   }
 
+  /**
+   * Shadow (2026-12-17): how the member came in — invite link digest, chat
+   * folder, or added by somebody — from the member update. Never creates a
+   * row: the arrival is written first, and a join with no row is not ours.
+   */
+  async noteJoinEntry(chatId: number, userId: number, entry: Record<string, unknown>): Promise<void> {
+    await this.arrivals.updateOne(
+      { _id: arrivalKey(chatId, userId) as never },
+      { $set: { entry } }
+    )
+  }
+
   /** What became of an arrival. Never creates a row: no join, nothing to annotate. */
   async noteArrivalOutcome(chatId: number, userId: number, outcome: string): Promise<void> {
     await this.arrivals.updateOne(
