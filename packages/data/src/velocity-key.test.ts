@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import fc from 'fast-check'
 import { velocityKey } from './persistent-ports.js'
 
 /**
@@ -66,6 +67,30 @@ describe('velocityKey', () => {
     // A usable template still wins — the option only covers the unusable case.
     expect(exact).toBe(template)
     expect(exact?.startsWith('t:')).toBe(true)
+  })
+
+  /**
+   * 2026-12-16: every message that was only a link keyed on the template
+   * `_URL_`, so unrelated links from unrelated people in unrelated chats were
+   * counted as one text spreading — a wave on 24 messages in 14 days.
+   */
+  it('gives two different lone links two keys, and the same link the same key', () => {
+    const a = velocityKey('https://vt.tiktok.com/ZSGrXyWE1/')
+    const b = velocityKey('https://www.youtube.com/watch?v=bvAh3l_jznE')
+    expect(a).toMatch(/^x:[0-9a-f]{32}$/)
+    expect(a).not.toBe(b)
+    expect(velocityKey('  https://vt.tiktok.com/ZSGrXyWE1/\n')).toBe(a)
+    expect(velocityKey('12345')).not.toBe(velocityKey('67890'))
+  })
+
+  it('never shares a template key between texts whose words differ, whatever the links and numbers', () => {
+    const filler = fc.constantFrom('https://a.example/x', 'https://b.example/y?z=1', '@someone', '42', '7,5', '')
+    fc.assert(fc.property(filler, filler, fc.constantFrom('', 'ok', 'дивись'), fc.constantFrom('', 'ok', 'дивись'),
+      (f1, f2, w1, w2) => {
+        const a = velocityKey(`${w1} ${f1}`.trim()), b = velocityKey(`${w2} ${f2}`.trim())
+        if (a !== null && a === b && a.startsWith('x:')) expect(`${w1} ${f1}`.trim()).toBe(`${w2} ${f2}`.trim())
+        if (a !== null && a === b && a.startsWith('t:')) expect(w1).toBe(w2)
+      }))
   })
 
   /**
