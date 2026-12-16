@@ -45,7 +45,7 @@ import {
   ASK_BEFORE_KICK_REASON_CODES, CHAT_RULED_REASON_CODES, COPY_EVIDENCE_SIGNALS, IMITABLE_REASON_CODES, OBSERVED_REPETITION_SIGNALS,
   OUTSIDE_EVIDENCE_SIGNALS,
   ARRIVAL_EVIDENCE_SIGNALS,
-  LONE_WORD_HOLD_BELOW,
+  LONE_WORD_HOLD_BELOW, LONE_KICK_HOLD_BELOW,
   HARD_VOICE_SIGNALS, SOFT_VOICE_HOLD_BELOW, PERSISTENT_ASK_MIN_PRIOR,
   SELF_PRESENTATION_SIGNALS,
   PRESET_THRESHOLDS, captchaBlockers, chatToleratesAct, TIMED_BAN_SECONDS,
@@ -476,6 +476,27 @@ export const escalatePersistentAsk = async (
   return { ...verdict, action: (cappedFrom === 'kick' ? 'kick' : 'mute') as VerdictAction, banDurationSeconds: null }
 }
 
+/**
+ * Whether a classifier's kick that asks should wait for the chat's answer: the
+ * model's reading sits below `LONE_KICK_HOLD_BELOW`, and nothing outside the
+ * text speaks for removing the sender — no outside fact about the account (its
+ * own presentation aside: a new picture or a channel of its own is what any
+ * newcomer may have) and no repetition seen.
+ *
+ * The message still goes and the chat is still asked; only the removal waits.
+ * A sender who goes on posting through the deletes gets the kick back from
+ * `escalatePersistentAsk`, which reads the same `cappedFrom`.
+ */
+export const capLoneKick = (
+  decided: PolicyDecision, draft: { decidedBy: string; pSpam: number }, signals: readonly Signal[]
+): boolean => {
+  if (decided.action !== 'kick' || !decided.needsVote) return false
+  if (draft.decidedBy !== 'llm' && draft.decidedBy !== 'llm_cached' && draft.decidedBy !== 'session') return false
+  if (!(draft.pSpam < LONE_KICK_HOLD_BELOW)) return false
+  return !signals.some((s) => OBSERVED_REPETITION_SIGNALS.has(s.name) ||
+    (OUTSIDE_EVIDENCE_SIGNALS.has(s.name) && !SELF_PRESENTATION_SIGNALS.has(s.name)))
+}
+
 export const evaluateMessage = async (
   received: EvaluationInput,
   ports: PipelinePorts
@@ -686,10 +707,15 @@ const evaluateCapped = async (
     const decided = decision ?? policyFor(draft.pSpam, signals)
     const askFirst = decided.action === 'kick' && decided.needsVote &&
       ASK_BEFORE_KICK_REASON_CODES.has(draft.reasonCode)
-    const asked: PolicyDecision = askFirst ? { ...decided, action: 'delete' } : decided
+    const loneKick = !askFirst && capLoneKick(decided, draft, signals)
+    const asked: PolicyDecision = askFirst || loneKick ? { ...decided, action: 'delete' } : decided
     if (askFirst) {
       meta['cappedFrom'] = 'kick'
       meta['cappedAskFirst'] = draft.reasonCode
+    }
+    if (loneKick) {
+      meta['cappedFrom'] = 'kick'
+      meta['cappedLoneKick'] = draft.reasonCode
     }
     /**
      * A delivery by a bot that had earned standing is read, and for now only

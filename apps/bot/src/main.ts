@@ -8127,6 +8127,7 @@ const handleMessage = async ({ message, isEdit, albumSiblings }: IncomingMessage
       // remove somebody over an act members also perform.
       cappedImitable: verdict.meta['cappedImitable'] ?? undefined,
       cappedAskFirst: verdict.meta['cappedAskFirst'] ?? undefined,
+      cappedLoneKick: verdict.meta['cappedLoneKick'] ?? undefined,
       heldChatRuling: verdict.meta['heldChatRuling'] ?? undefined,
       // Present only when the message evidence WAS sufficient and the sender's
       // standing in the chat overruled it — the one branch whose cost is a

@@ -6,11 +6,11 @@ import type {
 } from './types.js'
 import type { BurstEntry, BurstPort, ModerationResult, PipelinePorts, SessionPort } from './ports.js'
 import {
-  evaluateMessage, escalatePersistentAsk, LLM_GREY_LOW, LLM_SOLE_WITNESS_SCORE, otherSpamObserveShadow, softVoiceHoldShadow, PROFILE_HOLD_SECONDS,
+  capLoneKick, evaluateMessage, escalatePersistentAsk, LLM_GREY_LOW, LLM_SOLE_WITNESS_SCORE, otherSpamObserveShadow, softVoiceHoldShadow, PROFILE_HOLD_SECONDS,
   SHORT_WAVE_MIN_ACCOUNTS, SHORT_WAVE_MIN_CHATS
 } from './pipeline.js'
 import {
-  ARRIVAL_EVIDENCE_SIGNALS, CHAT_RULED_REASON_CODES, HARD_VOICE_SIGNALS, LONE_WORD_HOLD_BELOW, PERSISTENT_ASK_MIN_PRIOR, SOFT_VOICE_HOLD_BELOW, OBSERVED_REPETITION_SIGNALS, OUTSIDE_EVIDENCE_SIGNALS, SELF_PRESENTATION_SIGNALS, isEnforcementAction, removesSender, PRESET_THRESHOLDS, TIMED_BAN_SECONDS, VOTE_SKIP_REASON_CODES,
+  ARRIVAL_EVIDENCE_SIGNALS, CHAT_RULED_REASON_CODES, HARD_VOICE_SIGNALS, LONE_KICK_HOLD_BELOW, LONE_WORD_HOLD_BELOW, PERSISTENT_ASK_MIN_PRIOR, SOFT_VOICE_HOLD_BELOW, OBSERVED_REPETITION_SIGNALS, OUTSIDE_EVIDENCE_SIGNALS, SELF_PRESENTATION_SIGNALS, isEnforcementAction, removesSender, PRESET_THRESHOLDS, TIMED_BAN_SECONDS, VOTE_SKIP_REASON_CODES,
   VOTE_SKIP_MIN_AGREEMENT, VOTE_SKIP_MIN_LABELS
 } from './policy.js'
 import { contentEvidence, hasSenderStanding, mayRemoveSender } from './score.js'
@@ -2696,7 +2696,7 @@ describe('evaluateMessage — content-confirmation cap (2026-07-30 FP)', () => {
 
     it('a verdict that was never capped from a removal does not ask the history at all', async () => {
       const seen: number[][] = []
-      for (const [reason, pSpam] of [['job_scam', 0.8], ['other_spam', 0.9], ['other_spam', 0.1]] as const) {
+      for (const [reason, pSpam] of [['job_scam', 0.86], ['other_spam', 0.9], ['other_spam', 0.1]] as const) {
         const without = await evaluateMessage(makeInput(ad), llmSays(reason, pSpam))
         expect(without.meta['cappedFrom'], reason).toBeUndefined()
         const withPort = await evaluateMessage(makeInput(ad), { ...llmSays(reason, pSpam), ...asked(99, seen) })
@@ -2731,11 +2731,61 @@ describe('evaluateMessage — content-confirmation cap (2026-07-30 FP)', () => {
       ))
     })
 
-    it('a reason that names the harm still kicks at the same score', async () => {
-      const v = await evaluateMessage(makeInput(ad), llmSays('job_scam', 0.8))
+    it('a reason that names the harm still kicks at the same band, above the lone-kick bar', async () => {
+      const v = await evaluateMessage(makeInput(ad), llmSays('job_scam', 0.86))
       expect(v.action).toBe('kick')
       expect(v.needsVote).toBe(true)
       expect(v.meta['cappedAskFirst']).toBeUndefined()
+    })
+
+    // 14 days to 2026-12-16: a classifier kick below 0.85 that nothing outside
+    // the text spoke for was reversed by the room, the sender already gone.
+    describe('a kick on the model\'s word alone, below the bar, waits for the chat', () => {
+      it('deletes and asks, stamped with the reason', async () => {
+        const v = await evaluateMessage(makeInput(ad), llmSays('flirt_bait', 0.8))
+        expect(v.action).toBe('delete')
+        expect(v.needsVote).toBe(true)
+        expect(v.meta['cappedFrom']).toBe('kick')
+        expect(v.meta['cappedLoneKick']).toBe('flirt_bait')
+      })
+
+      it('a sender who goes on through the deletes gets the kick back', async () => {
+        const v = await evaluateMessage(makeInput(ad), { ...llmSays('job_scam', 0.8), ...asked(PERSISTENT_ASK_MIN_PRIOR) })
+        expect(v.action).toBe('kick')
+        expect(v.meta['cappedLoneKick']).toBe('job_scam')
+      })
+
+      it('at the bar, the kick stands', async () => {
+        const v = await evaluateMessage(makeInput(ad), llmSays('flirt_bait', LONE_KICK_HOLD_BELOW))
+        expect(v.action).toBe('kick')
+        expect(v.meta['cappedLoneKick']).toBeUndefined()
+      })
+
+      it('an outside fact about the account keeps the kick; the sender\'s own presentation does not', async () => {
+        const fresh = await evaluateMessage(makeInput({ ...ad, user: { ...newcomer, predictedAgeDays: 1 } }), llmSays('flirt_bait', 0.8))
+        expect(fresh.signals.some((s) => s.name === 'fresh_account')).toBe(true)
+        expect(fresh.action).toBe('kick')
+        expect(fresh.meta['cappedLoneKick']).toBeUndefined()
+      })
+
+      it('decided purely on what was raised, whichever signals they are', () => {
+        const names = [...OUTSIDE_EVIDENCE_SIGNALS, ...OBSERVED_REPETITION_SIGNALS, 'avatar_recently_set', 'promo_in_linked_channel', 'new_in_chat', 'sleeper_awakened', 'external_url']
+        fc.assert(fc.property(
+          fc.subarray(names), fc.double({ min: 0, max: 1, noNaN: true }),
+          fc.constantFrom('llm', 'llm_cached', 'session', 'score', 'deterministic'), fc.boolean(),
+          (raised, pSpam, decidedBy, needsVote) => {
+            const signals = raised.map((name) => ({ name, weight: 1 })) as never
+            const capped = capLoneKick({ action: 'kick', needsVote, banDurationSeconds: null }, { decidedBy, pSpam }, signals)
+            const spoken = raised.some((n) => OBSERVED_REPETITION_SIGNALS.has(n) ||
+              (OUTSIDE_EVIDENCE_SIGNALS.has(n) && !SELF_PRESENTATION_SIGNALS.has(n)))
+            const classifier = decidedBy === 'llm' || decidedBy === 'llm_cached' || decidedBy === 'session'
+            expect(capped).toBe(needsVote && classifier && pSpam < LONE_KICK_HOLD_BELOW && !spoken)
+            for (const action of ['delete', 'mute', 'ban'] as const) {
+              expect(capLoneKick({ action, needsVote, banDurationSeconds: null }, { decidedBy, pSpam }, signals)).toBe(false)
+            }
+          }
+        ))
+      })
     })
 
     it('above the vote band nothing waits: no answer is coming', async () => {
@@ -3042,7 +3092,7 @@ describe('evaluateMessage — content-confirmation cap (2026-07-30 FP)', () => {
         })
 
       it('a removal on the same reason is not held: it was priced on other grounds', async () => {
-        const v = await evaluateMessage(makeInput(ad), ports('flirt_bait', { ham: 9, spam: 0 }))
+        const v = await evaluateMessage(makeInput(ad), { ...ports('flirt_bait', { ham: 9, spam: 0 }), ...llmSays('flirt_bait', 0.86) })
         expect(v.action).toBe('kick')
         expect(v.meta['heldChatRuling']).toBeUndefined()
       })
