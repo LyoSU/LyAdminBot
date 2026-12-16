@@ -233,6 +233,20 @@ export const ASK_BEFORE_KICK_REASON_CODES: ReadonlySet<string> = new Set([
 ])
 
 /**
+ * Below this a classifier's kick that asks waits for the chat, unless something
+ * beyond the text and the sender's own presentation speaks for it — see
+ * `capLoneKick` in the pipeline.
+ *
+ * 14 days to 2026-12-16: 18 kicks on a classifier verdict, 2 reversed. Below
+ * 0.85 with a vote asked and no outside evidence (presentation signals aside)
+ * and no observed repetition: 2 kicks, one reversed by the room, one whose
+ * question lapsed. Every kick answered "spam" (4) carried either a score of
+ * 0.86 and over or an outside fact. Above the bar the reversed kick (0.86)
+ * stands with three answered spam in the same cell, so the bar is not raised.
+ */
+export const LONE_KICK_HOLD_BELOW = 0.85
+
+/**
  * How many earlier messages of one sender, in one chat, capped from a removal
  * to a delete inside `PERSISTENT_ASK_WINDOW_MS` give a removal back — see
  * `escalatePersistentAsk`.

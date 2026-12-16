@@ -121,8 +121,22 @@ const VELOCITY_DEFAULTS: Required<Omit<VelocityOptions, 'maxTrackedTexts' | 'win
  */
 export const velocityKey = (text: string, options: VelocityCheckOptions = {}): string | null => {
   const template = normalizeHeavy(text)
-  if (template.length >= 5) return `t:${sha256(template)}`
+  if (template.length >= 5 && templateIsSpecific(text)) return `t:${sha256(template)}`
+  /**
+   * A template of one placeholder and next to no words is the same template
+   * for every message of that shape — every lone link in every chat shared one
+   * counter, `_URL_`. 14 days to 2026-12-16: 24 of 134 messages carrying
+   * `velocity_wave` were that collision, not copies; of the 14 acted on, 5 were
+   * reversed and 3 answered spam. The same narrowing signatures got on
+   * 2026-11-22 (`templateIsSpecific`). Such a text is counted exactly instead:
+   * the same link posted again is still a copy, a different link no longer is.
+   */
+  if (template.length >= 5) return exactKey(text)
   if (options.countExactWhenTemplateUnusable !== true) return null
+  return exactKey(text)
+}
+
+const exactKey = (text: string): string | null => {
   const exact = text.trim()
   // An empty message is the one thing exact matching must still refuse: it is
   // the same collapse the template rule exists to prevent, arriving by another

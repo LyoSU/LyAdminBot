@@ -72,6 +72,7 @@ import {
   RightsMemory, RIGHTS_ERROR_REGEX, failureKind, failureLabels, grantedRights, grantedShape,
   rightsAskRoute, rightsShape, type RightsAskTrigger
 } from './rights.js'
+import { PrivateWelcomeGate } from './private-welcome-gate.js'
 import { joinerSource } from './join-action.js'
 import { LlmHealth } from './llm-health.js'
 import { refusesTheReceiver, telegramErrorName } from './telegram-error.js'
@@ -6527,10 +6528,16 @@ const handleWelcomeGreeting = async (message: Message, chat: Chat, joiners: User
  * message) costs the picture, never the words. Telegram does not promise
  * delivery to somebody offline, which for a greeting is an acceptable loss.
  */
+const privateWelcome = new PrivateWelcomeGate()
+
 const greetPrivately = async (
   chat: Chat, joiners: User[], template: string | null | undefined, gif: string | null | undefined,
   locale: Locale, joinMessageId: number, rulesButton: { text: string; url: string } | null = null
 ): Promise<void> => {
+  if (!privateWelcome.shouldTry(chat.id, await enforcementBlocked(chat.id))) {
+    log.info('welcome_skipped', { chatId: chat.id, reason: 'not_admin', joiners: joiners.length })
+    return
+  }
   const markup = rulesButton ? { replyMarkup: toKeyboard([[rulesButton]]) } : {}
   for (const joiner of joiners) {
     const name = `<b>${escapeName(joiner.displayName)}</b>`
@@ -6545,16 +6552,23 @@ const greetPrivately = async (
       joinMessageId > 0 ? joinMessageId : undefined,
       (reason) => { log.info('welcome_reply_dropped', { chatId: chat.id, userId: joiner.id, reason }) }
     )
+    // A refusal that names the chat ends this join's greetings too: every
+    // other newcomer would be refused the same way (`PrivateWelcomeGate`).
+    let chatRefused = false
     const sent = (gif
       ? await whisper(gif).then(() => true).catch((err: unknown) => {
         log.warn('welcome_send_failed', { chatId: chat.id, kind: 'private_gif', error: telegramErrorName(err) })
+        chatRefused = privateWelcome.noteFailure(chat.id, err)
         return false
       })
       : false) ||
-      await whisper(undefined).then(() => true).catch((err: unknown) => {
+      (!chatRefused && await whisper(undefined).then(() => true).catch((err: unknown) => {
         log.warn('welcome_send_failed', { chatId: chat.id, kind: 'private', error: telegramErrorName(err) })
+        chatRefused = privateWelcome.noteFailure(chat.id, err)
         return false
-      })
+      }))
+    if (chatRefused) return
+    if (sent) privateWelcome.noteSuccess(chat.id)
     if (sent) log.info('welcome', { chatId: chat.id, chat: chat.title ?? undefined, messageId: joinMessageId, joiners: [joiner.id], private: true })
   }
 }
@@ -8120,6 +8134,7 @@ const handleMessage = async ({ message, isEdit, albumSiblings }: IncomingMessage
       // remove somebody over an act members also perform.
       cappedImitable: verdict.meta['cappedImitable'] ?? undefined,
       cappedAskFirst: verdict.meta['cappedAskFirst'] ?? undefined,
+      cappedLoneKick: verdict.meta['cappedLoneKick'] ?? undefined,
       heldChatRuling: verdict.meta['heldChatRuling'] ?? undefined,
       // Present only when the message evidence WAS sufficient and the sender's
       // standing in the chat overruled it — the one branch whose cost is a
