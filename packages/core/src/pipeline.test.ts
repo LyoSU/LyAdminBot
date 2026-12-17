@@ -5637,3 +5637,36 @@ describe('2026-12-12 review: a score verdict is named for spam, not for trust', 
     expect(v.reasonCode.startsWith('signals:')).toBe(true)
   })
 })
+
+describe('an emoji under a post from another channel', () => {
+  const telemetry = (externalReply: 'channel' | 'user' | null) => ({
+    senderTagged: false, boosts: null, externalReply, externalReplyMedia: true, quoteLength: null, viaBot: false
+  })
+  const llm = (read: unknown[]) => ({ classify: async (input: unknown) => {
+    read.push(input)
+    return { pSpam: 0.05, reasonCode: 'legit_conversation', evidence: null }
+  } })
+
+  it('REGRESSION: from a sender without standing it is read by the classifier, not set aside', async () => {
+    const read: unknown[] = []
+    const v = await evaluateMessage(
+      makeInput({ msg: { text: '👍', telemetry: telemetry('channel') }, user: newcomer }),
+      { llm: llm(read) as never }
+    )
+    expect(v.reasonCode).not.toBe('low_information')
+    expect(read).toHaveLength(1)
+    expect(v.decidedBy).toBe('llm')
+  })
+
+  it('the same emoji alone, or under a reply from a person in another chat, is still too little', async () => {
+    for (const t of [null, 'user'] as const) {
+      const read: unknown[] = []
+      const v = await evaluateMessage(
+        makeInput({ msg: { text: '👍', telemetry: telemetry(t) }, user: newcomer }),
+        { llm: llm(read) as never }
+      )
+      expect(v.reasonCode).toBe('low_information')
+      expect(read).toHaveLength(0)
+    }
+  })
+})

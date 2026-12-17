@@ -1138,3 +1138,27 @@ describe('contextDigest — what the profile says, in buckets', () => {
       .not.toBe(contextDigest(withBio(null)))
   })
 })
+
+describe('external reply — the foreign message shown above this one', () => {
+  const telemetry = (externalReply: 'user' | 'channel' | 'chat' | 'hidden' | null, externalReplyMedia = false) => ({
+    senderTagged: false, boosts: null, externalReply, externalReplyMedia, quoteLength: null, viaBot: false
+  })
+
+  it('tells the model the sender chose to show a message from another channel', () => {
+    const text = asText(buildUserContent(makeInput({ msg: { text: '👍', telemetry: telemetry('channel', true) } }), 'c'))
+    expect(text).toContain('replies to a message from another channel, not from this chat (it carries media)')
+  })
+
+  it('says nothing when the reply is local or absent', () => {
+    expect(asText(buildUserContent(makeInput({ msg: { telemetry: telemetry(null) } }), 'c'))).not.toContain('another')
+    expect(asText(buildUserContent(makeInput(), 'c'))).not.toContain('replies to a message from')
+  })
+
+  it('keys the cache apart from the same text without it, and leaves other keys unchanged', () => {
+    const plain = cacheKeyFor('cheap', makeInput({ msg: { text: '👍' } }))
+    expect(cacheKeyFor('cheap', makeInput({ msg: { text: '👍', telemetry: telemetry(null) } }))).toBe(plain)
+    expect(cacheKeyFor('cheap', makeInput({ msg: { text: '👍', telemetry: telemetry('channel') } }))).not.toBe(plain)
+    expect(cacheKeyFor('cheap', makeInput({ msg: { text: '👍', telemetry: telemetry('channel', true) } })))
+      .not.toBe(cacheKeyFor('cheap', makeInput({ msg: { text: '👍', telemetry: telemetry('channel') } })))
+  })
+})

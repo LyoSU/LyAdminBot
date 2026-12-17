@@ -1800,9 +1800,13 @@ const evaluateCapped = async (
    * so "there is nothing to read" is not a reason to stop looking, it is the
    * shape of the thing.
    */
+  const showsForeignPost = input.message.telemetry?.externalReply === 'channel' && !hasSenderStanding(signals)
+  // Read back ~2026-12-24: what the classifier made of these, and whether chats overturned it.
+  if (showsForeignPost) meta['foreignPostRead'] = true
   const lowInformation = shouldAbstain(input.message, {
     stranger: isStrangerHere(signals),
-    obfuscated: signals.some((signal) => signal.name === 'greek_homoglyph_word')
+    obfuscated: signals.some((signal) => signal.name === 'greek_homoglyph_word'),
+    showsForeignPost
   })
 
   /**
@@ -2725,7 +2729,12 @@ const evaluateCapped = async (
     // to 0.31 and an ordinary newcomer's to 0.20, both under the grey floor, so
     // nearly half of the campaign that motivated it would have walked out of
     // here as a score nobody read.
-    shortWave
+    shortWave ||
+    // Same reason: it left that gate to be read. An emoji under a foreign
+    // channel post scores like any emoji from a newcomer, and what makes it a
+    // question at all, the post shown above it, is something only the model is
+    // told about (2026-12-17).
+    showsForeignPost
   let llmNeededButUnavailable = false
 
   /**

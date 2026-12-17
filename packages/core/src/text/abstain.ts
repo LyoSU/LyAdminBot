@@ -39,6 +39,19 @@ export interface AbstainContext {
    * naming somebody is a person naming somebody.
    */
   stranger?: boolean
+  /**
+   * The message answers a post that lives in ANOTHER channel, and the sender
+   * has no standing here or anywhere (`hasSenderStanding`). Telegram renders
+   * that post's preview above the message, so what the chat sees is the
+   * foreign post with a reaction under it, not the reaction alone.
+   *
+   * Measured 2026-12-17 over 14 days: 62 such messages from senders without
+   * standing carried one or two emoji or a two-word call to join, and every
+   * one stopped here as too little to read. Where the same shape reached the
+   * model it was judged `channel_promo`; one account sent it 29 times into
+   * one chat in a day and was acted on 5 times out of 29.
+   */
+  showsForeignPost?: boolean
 }
 
 /**
@@ -171,6 +184,7 @@ export const shouldAbstain = (
    * made about it reached nothing that could act on it.
    */
   if (context.obfuscated === true) return false
+  if (context.showsForeignPost === true) return false
 
   /**
    * A pointer to another account, from somebody this chat has never met, in a

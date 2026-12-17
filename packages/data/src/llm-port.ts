@@ -364,7 +364,14 @@ export const contextDigest = (input: EvaluationInput): string => {
     // producing byte-identical keys. An unconditional field would have changed
     // every key in the collection and thrown away the whole warm cache to
     // express "this chat said nothing".
-    ...(input.chat.description ? [sha(input.chat.description).slice(0, 8)] : [])
+    ...(input.chat.description ? [sha(input.chat.description).slice(0, 8)] : []),
+    // Same rule: only a message that answers something in another chat gets
+    // the slot, so every other key stays byte-identical. The prompt tells the
+    // model about that foreign message, so "👍" under it and "👍" alone are
+    // two different questions.
+    ...(msg.telemetry?.externalReply
+      ? [`ext:${msg.telemetry.externalReply}${msg.telemetry.externalReplyMedia ? '+m' : ''}`]
+      : [])
   ].join('|')
 }
 
@@ -991,6 +998,20 @@ export const buildUserContent = (
       `posted in the discussion group of ${channel}. The post being commented on ` +
       `was published by that channel and is NOT written by the sender: ` +
       untrusted(msg.channelComment.postPreview ?? '', 120)
+    )
+  }
+  const foreign = msg.telemetry?.externalReply
+  if (foreign) {
+    // The reply header carries a message from ANOTHER chat, and Telegram shows
+    // its preview above this one. The sender picked it, so it is part of what
+    // they posted here. Its text is not fetched, hence no quote.
+    const origin = foreign === 'hidden' ? 'a chat Telegram does not name' : `another ${foreign}`
+    facts.push(
+      `replies to a message from ${origin}, not from this chat` +
+      `${msg.telemetry?.externalReplyMedia ? ' (it carries media)' : ''}. ` +
+      'Telegram displays that foreign message above this one, so the sender chose to show it here. ' +
+      'Its content is not available: a comment of their own on some news is ordinary conversation, ' +
+      'while a bare reaction or a call to join under it is how a channel gets shown to a chat'
     )
   }
   if (msg.forward) {

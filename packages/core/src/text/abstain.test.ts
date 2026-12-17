@@ -321,3 +321,16 @@ describe('shouldAbstain — obfuscation is content', () => {
     expect(shouldAbstain(msg({ text: 'ρаздаю деньги сейчас' }))).toBe(true)
   })
 })
+
+describe('shouldAbstain — a reply that shows a post from another channel', () => {
+  test('REGRESSION: an emoji under a foreign channel post is not "nothing to read"', () => {
+    for (const text of ['👍', '💯', 'Please Join 🙏', '']) {
+      expect(shouldAbstain(msg({ text }), { showsForeignPost: true })).toBe(false)
+    }
+  })
+
+  test('without the finding, the same emoji is still too little to judge', () => {
+    expect(shouldAbstain(msg({ text: '👍' }))).toBe(true)
+    expect(shouldAbstain(msg({ text: '👍' }), { showsForeignPost: false })).toBe(true)
+  })
+})
