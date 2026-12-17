@@ -614,6 +614,9 @@ const mergeContent = (parts: readonly MessageContent[]): MessageContent => {
  * Reads the reply header and never the lookup: an external reply is exactly
  * the case where the lookup has nothing to return.
  */
+/** Enough of a foreign post to say what it sells; the prompt pays for every character. */
+export const EXTERNAL_QUOTE_MAX = 300
+
 export const messageTelemetryOf = (raw: tl.RawMessage): MessageTelemetry => {
   const header = raw.replyTo?._ === 'messageReplyHeader' ? raw.replyTo : null
   const origin = header?.replyFrom
@@ -631,6 +634,9 @@ export const messageTelemetryOf = (raw: tl.RawMessage): MessageTelemetry => {
     boosts: raw.fromBoostsApplied ?? null,
     externalReply,
     externalReplyMedia: media !== undefined && media._ !== 'messageMediaEmpty',
+    externalQuote: externalReply !== null && typeof header?.quoteText === 'string' && header.quoteText.trim().length > 0
+      ? truncate(header.quoteText, EXTERNAL_QUOTE_MAX)
+      : null,
     quoteLength: typeof header?.quoteText === 'string' ? header.quoteText.length : null,
     viaBot: raw.viaBotId !== undefined
   }

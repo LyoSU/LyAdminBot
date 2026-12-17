@@ -226,6 +226,7 @@ export interface AccountTelemetry {
  *    reply lookup — so today it is judged without what it shows. The value is
  *    the kind of the origin; `hidden` when Telegram names no peer.
  *  - `externalReplyMedia`: that foreign message carried media.
+ *  - `externalQuote`: what of it was quoted, read by the classifier.
  *  - `quoteLength`: characters of quoted text shown above the message. The
  *    sender picks the quote, and none of it is read.
  *  - `viaBot`: sent through an inline bot.
@@ -235,6 +236,14 @@ export interface MessageTelemetry {
   boosts: number | null
   externalReply: 'user' | 'channel' | 'chat' | 'hidden' | null
   externalReplyMedia: boolean
+  /**
+   * The quoted part of that FOREIGN message, cut to `EXTERNAL_QUOTE_MAX`
+   * characters; null for a local reply, whose target the reply lookup already
+   * reads in full. Telegram shows it above the message, so it is part of what
+   * the chat sees, and for an external reply it is the only piece of the
+   * foreign message that arrives at all.
+   */
+  externalQuote: string | null
   quoteLength: number | null
   viaBot: boolean
 }

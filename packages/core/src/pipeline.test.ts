@@ -4877,13 +4877,13 @@ describe('evaluateMessage — a clean reading stands for a day', () => {
 describe('evaluateMessage — facts recorded before they are weighed', () => {
   const quiet = {
     senderTagged: false, boosts: null, externalReply: null,
-    externalReplyMedia: false, quoteLength: null, viaBot: false
+    externalReplyMedia: false, externalQuote: null, quoteLength: null, viaBot: false
   } as const
   const KEYS = ['starsLevel', 'starGifts', 'senderTagged', 'boosts', 'extReply', 'extReplyMedia', 'quoteLen', 'viaBot']
 
   it('writes what the message and the profile carried, and decides nothing by it', async () => {
     const facts = {
-      msg: { telemetry: { senderTagged: true, boosts: 3, externalReply: 'channel', externalReplyMedia: true, quoteLength: 40, viaBot: true } },
+      msg: { telemetry: { senderTagged: true, boosts: 3, externalReply: 'channel', externalReplyMedia: true, externalQuote: null, quoteLength: 40, viaBot: true } },
       user: { ...newcomer, telemetry: { photoDcId: null, commonChatsCount: null, starsLevel: -1, starGifts: 4 } }
     } as const
     const v = await evaluateMessage(makeInput(facts), {})
@@ -5640,7 +5640,7 @@ describe('2026-12-12 review: a score verdict is named for spam, not for trust', 
 
 describe('an emoji under a post from another channel', () => {
   const telemetry = (externalReply: 'channel' | 'user' | null) => ({
-    senderTagged: false, boosts: null, externalReply, externalReplyMedia: true, quoteLength: null, viaBot: false
+    senderTagged: false, boosts: null, externalReply, externalReplyMedia: true, externalQuote: null, quoteLength: null, viaBot: false
   })
   const llm = (read: unknown[]) => ({ classify: async (input: unknown) => {
     read.push(input)

@@ -370,7 +370,8 @@ export const contextDigest = (input: EvaluationInput): string => {
     // model about that foreign message, so "👍" under it and "👍" alone are
     // two different questions.
     ...(msg.telemetry?.externalReply
-      ? [`ext:${msg.telemetry.externalReply}${msg.telemetry.externalReplyMedia ? '+m' : ''}`]
+      ? [`ext:${msg.telemetry.externalReply}${msg.telemetry.externalReplyMedia ? '+m' : ''}` +
+        `${msg.telemetry.externalQuote ? `:${sha(msg.telemetry.externalQuote).slice(0, 8)}` : ''}`]
       : [])
   ].join('|')
 }
@@ -1006,11 +1007,15 @@ export const buildUserContent = (
     // its preview above this one. The sender picked it, so it is part of what
     // they posted here. Its text is not fetched, hence no quote.
     const origin = foreign === 'hidden' ? 'a chat Telegram does not name' : `another ${foreign}`
+    const quoted = msg.telemetry?.externalQuote
     facts.push(
       `replies to a message from ${origin}, not from this chat` +
       `${msg.telemetry?.externalReplyMedia ? ' (it carries media)' : ''}. ` +
       'Telegram displays that foreign message above this one, so the sender chose to show it here. ' +
-      'Its content is not available: a comment of their own on some news is ordinary conversation, ' +
+      (quoted
+        ? `The part of it shown, NOT written by the sender: ${untrusted(quoted, 300)}. `
+        : 'Its content is not available. ') +
+      'A comment of their own on some news is ordinary conversation, ' +
       'while a bare reaction or a call to join under it is how a channel gets shown to a chat'
     )
   }

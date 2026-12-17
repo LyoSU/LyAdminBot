@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Long, Message, PeersIndex } from '@mtcute/node'
 import type { tl } from '@mtcute/node'
 import type { ChannelSenderFacts } from './normalize.js'
-import { editBaselineOf, normalizeMessage, shouldScanChannelSender } from './normalize.js'
+import { EXTERNAL_QUOTE_MAX, editBaselineOf, normalizeMessage, shouldScanChannelSender } from './normalize.js'
 
 const long = (n: number): Long => Long.fromNumber(n)
 
@@ -775,7 +775,7 @@ describe('message telemetry', () => {
   it('records nothing remarkable for a plain message', () => {
     expect(normalizeMessage(makeMessage()).telemetry).toEqual({
       senderTagged: false, boosts: null, externalReply: null,
-      externalReplyMedia: false, quoteLength: null, viaBot: false
+      externalReplyMedia: false, externalQuote: null, quoteLength: null, viaBot: false
     })
   })
 
@@ -799,7 +799,7 @@ describe('message telemetry', () => {
         quoteText: 'four'
       }
     }))
-    expect(n.telemetry).toMatchObject({ externalReply: kind, externalReplyMedia: true, quoteLength: 4 })
+    expect(n.telemetry).toMatchObject({ externalReply: kind, externalReplyMedia: true, externalQuote: 'four', quoteLength: 4 })
     // No lookup answered, so it is still not a reply the core may discount.
     expect(n.replyTo).toBeNull()
   })
@@ -808,7 +808,20 @@ describe('message telemetry', () => {
     const n = normalizeMessage(makeMessage({
       replyTo: { _: 'messageReplyHeader', replyToMsgId: 7, quote: true, quoteText: 'abc' }
     }))
-    expect(n.telemetry).toMatchObject({ externalReply: null, externalReplyMedia: false, quoteLength: 3 })
+    expect(n.telemetry).toMatchObject({ externalReply: null, externalReplyMedia: false, externalQuote: null, quoteLength: 3 })
+  })
+
+  it('cuts a long foreign quote and drops a blank one', () => {
+    const header = (quoteText: string) => ({
+      _: 'messageReplyHeader',
+      replyFrom: { _: 'messageFwdHeader', date: 1, fromId: { _: 'peerChannel', channelId: 5 } },
+      quote: true,
+      quoteText
+    }) as const
+    const long = normalizeMessage(makeMessage({ replyTo: header('x'.repeat(1000)) }))
+    expect(long.telemetry?.externalQuote?.length).toBeLessThanOrEqual(EXTERNAL_QUOTE_MAX)
+    expect(long.telemetry?.quoteLength).toBe(1000)
+    expect(normalizeMessage(makeMessage({ replyTo: header('   ') })).telemetry?.externalQuote).toBeNull()
   })
 })
 

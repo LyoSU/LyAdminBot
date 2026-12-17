@@ -1141,12 +1141,27 @@ describe('contextDigest — what the profile says, in buckets', () => {
 
 describe('external reply — the foreign message shown above this one', () => {
   const telemetry = (externalReply: 'user' | 'channel' | 'chat' | 'hidden' | null, externalReplyMedia = false) => ({
-    senderTagged: false, boosts: null, externalReply, externalReplyMedia, quoteLength: null, viaBot: false
+    senderTagged: false, boosts: null, externalReply, externalReplyMedia, externalQuote: null, quoteLength: null, viaBot: false
   })
 
   it('tells the model the sender chose to show a message from another channel', () => {
     const text = asText(buildUserContent(makeInput({ msg: { text: '👍', telemetry: telemetry('channel', true) } }), 'c'))
     expect(text).toContain('replies to a message from another channel, not from this chat (it carries media)')
+  })
+
+  it('shows the quoted part of the foreign post, marked as not written by the sender', () => {
+    const t = { ...telemetry('channel'), externalQuote: 'Розіграш iPhone, підпишись' }
+    const text = asText(buildUserContent(makeInput({ msg: { text: '👍', telemetry: t } }), 'c'))
+    expect(text).toContain('The part of it shown, NOT written by the sender')
+    expect(text).toContain('Розіграш iPhone')
+    expect(text).not.toContain('Its content is not available')
+  })
+
+  it('keys two different foreign posts apart', () => {
+    const under = (externalQuote: string) =>
+      cacheKeyFor('cheap', makeInput({ msg: { text: '👍', telemetry: { ...telemetry('channel'), externalQuote } } }))
+    expect(under('перший пост')).not.toBe(under('другий пост'))
+    expect(under('перший пост')).toBe(under('перший пост'))
   })
 
   it('says nothing when the reply is local or absent', () => {
