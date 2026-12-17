@@ -86,6 +86,7 @@ import { FloodTracker } from './flood.js'
 import { IncidentTracker, SenderMessageLog, incidentPowerFor, correctionOwns, type Incident } from './incident.js'
 import { ArrivalLog, arrivalMessageIds } from './arrival-log.js'
 import { JOIN_LINE_GRACE_MS, JoinWitness } from './join-witness.js'
+import { ReactionTally } from './reaction-tally.js'
 import {
   arrivalShapeOf, cohortSiblings, COHORT_AUTO_BAN, splitDeleted, COHORT_WINDOW_MS, recordBanTargets, REMOVED_ARRIVAL_OUTCOMES, isShadowCarryAct,
   isContentCarryAct, isVoteCarryResolution, chatsJoinedWithin, MULTI_JOIN_MIN_CHATS, MULTI_JOIN_WINDOW_MS
@@ -1449,6 +1450,9 @@ const ballotRefusal = (locale: Locale, standing: VoterStanding): string | null =
 }
 
 let selfId = 0
+const reactionTally = new ReactionTally(() => selfId)
+/** How often reaction counts are written; a restart loses at most this much. */
+const REACTION_FLUSH_MS = 5 * 60 * 1000
 let selfUsername: string | null = null
 
 /** ViewMessage buttons → mtcute keyboard (callback or url). */
@@ -9682,22 +9686,23 @@ const main = async (): Promise<void> => {
   gateway.onJoinRequest(async (request) => { void handleJoinRequest(request).catch(() => { /* best-effort */ }) })
   gateway.onMemberRemoval(async (removal) => { void handleMemberRemoval(removal).catch(() => { /* best-effort */ }) })
   /**
-   * SHADOW, 2026-12-17: does Telegram send this bot who reacted? A log line
-   * for the first ones after a boot and a running count, nothing stored and
-   * nothing decided. If they arrive, an account that never writes and only
-   * reacts becomes visible, and storing them is a separate decision.
+   * SHADOW, 2026-12-17: who reacts, counted per account per day. Telegram does
+   * send this bot the author of a reaction (seen the first boot that asked);
+   * an account that never writes and only reacts was invisible until now.
+   * Nothing is decided from it. See `ReactionTally` for why it is batched.
    */
-  const REACTION_SHADOW_LOG_FIRST = 30
-  const REACTION_SHADOW_LOG_EVERY = 500
-  let reactionsSeen = 0
-  gateway.onReaction(async (r) => {
-    reactionsSeen++
-    if (reactionsSeen <= REACTION_SHADOW_LOG_FIRST || reactionsSeen % REACTION_SHADOW_LOG_EVERY === 0) {
-      log.info('reaction_shadow', {
-        seen: reactionsSeen, chatId: r.chatId, messageId: r.messageId,
-        actorId: r.actorId, actorIsUser: r.actorIsUser, added: r.added
-      })
+  const flushReactions = async (): Promise<void> => {
+    const rows = reactionTally.drain()
+    if (rows.length === 0) return
+    try {
+      await store.addReactionTallies(rows)
+      log.info('reaction_tallies', { accounts: rows.length, reactions: rows.reduce((n, r) => n + r.reactions, 0) })
+    } catch (err) {
+      log.warn('reaction_tallies_failed', { accounts: rows.length, err: err instanceof Error ? err : String(err) })
     }
+  }
+  gateway.onReaction(async (r) => {
+    if (reactionTally.add(r)) void flushReactions()
   })
   gateway.onError((err) => log.error('handler_error', { err: err instanceof Error ? err : String(err) }))
   // Debug, not warn: a redelivery is the transport working as specified, and
@@ -9762,6 +9767,9 @@ const main = async (): Promise<void> => {
   }, DUPLICATE_REPORT_MS)
   joinSourcesTimer.unref?.()
 
+  const reactionTimer = setInterval(() => { void flushReactions() }, REACTION_FLUSH_MS)
+  reactionTimer.unref?.()
+
   /**
    * Housekeeping the database cannot do for itself.
    *
@@ -9809,6 +9817,8 @@ const main = async (): Promise<void> => {
   const shutdown = async (): Promise<void> => {
     log.info('shutdown')
     await gateway.stop().catch(() => { /* ignore */ })
+    // After the gateway, so nothing is counted behind the last write.
+    await flushReactions()
     await store.close().catch(() => { /* ignore */ })
     process.exit(0)
   }

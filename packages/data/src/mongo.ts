@@ -38,6 +38,17 @@ const DECISIONS_TTL_DAYS = 14
  * row.
  */
 export const ARRIVAL_TTL_DAYS = 7
+/** Reaction tallies live as long as the decisions they are read against. */
+export const REACTION_TALLY_TTL_DAYS = 14
+
+/** One account's reactions over one UTC day, as the app hands them over. */
+export interface ReactionTallyRow {
+  userId: number
+  /** Midnight UTC of the day counted. */
+  day: Date
+  reactions: number
+  chats: number[]
+}
 const LLM_CACHE_TTL_DAYS = 7
 /**
  * How long a removal made by somebody else is kept. It is read against the
@@ -531,6 +542,8 @@ export class MongoStore {
   /** Who joined which chat this week — see `recordArrival`. */
   get arrivals(): Collection<Document> { return this.collection('pipeline_arrivals') }
   get removals(): Collection<Document> { return this.collection('pipeline_removals') }
+  /** Reactions set per account per day — see `addReactionTallies`. */
+  get reactionTallies(): Collection<Document> { return this.collection('pipeline_reactions') }
 
   /**
    * Profile-picture hashes, one row per (picture, account).
@@ -895,6 +908,16 @@ export class MongoStore {
     await this.arrivals.createIndex({ userId: 1 }, { name: 'arrivals_by_user' })
       .catch((err: unknown) => {
         console.warn(`[mongo] arrivals_by_user index not built: ${(err as Error).message}`)
+      })
+
+    /**
+     * Reaction tallies: `_id` is (account, day), so the upsert needs nothing
+     * more; the one question asked of them is "what did this account do".
+     */
+    await ensureTtlIndex(this.reactionTallies, { day: 1 }, REACTION_TALLY_TTL_DAYS * 86400)
+    await this.reactionTallies.createIndex({ userId: 1 }, { name: 'reactions_by_user' })
+      .catch((err: unknown) => {
+        console.warn(`[mongo] reactions_by_user index not built: ${(err as Error).message}`)
       })
 
     /**
@@ -3171,6 +3194,26 @@ export class MongoStore {
       { _id: arrivalKey(chatId, userId) as never },
       { $set: { entry } }
     )
+  }
+
+  /**
+   * Shadow (2026-12-17): fold a batch of per-account, per-day reaction counts
+   * into one document each. A counter and a set of chats, never the reactions
+   * themselves: the volume is thousands an hour and the budget is a free tier.
+   */
+  async addReactionTallies(rows: readonly ReactionTallyRow[]): Promise<void> {
+    if (rows.length === 0) return
+    await this.reactionTallies.bulkWrite(rows.map((row) => ({
+      updateOne: {
+        filter: { _id: `${row.userId}:${row.day.toISOString().slice(0, 10)}` as never },
+        update: {
+          $inc: { reactions: row.reactions },
+          $addToSet: { chats: { $each: row.chats } },
+          $setOnInsert: { userId: row.userId, day: row.day }
+        },
+        upsert: true
+      }
+    })), { ordered: false })
   }
 
   /** What became of an arrival. Never creates a row: no join, nothing to annotate. */
