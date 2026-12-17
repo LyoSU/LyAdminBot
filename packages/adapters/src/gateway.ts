@@ -62,6 +62,21 @@ export interface EditEcho {
   total: number
 }
 
+/**
+ * Somebody set or removed a reaction (`updateBotMessageReaction`), with who it
+ * was. Facts only. Shadow since 2026-12-17: whether Telegram sends it to this
+ * bot at all is the first question.
+ */
+export interface ReactionFacts {
+  chatId: number
+  messageId: number
+  actorId: number
+  actorIsUser: boolean
+  /** More reactions after the change than before it. */
+  added: boolean
+  date: Date
+}
+
 /** What the app is told about a join request — facts only, no way to answer it. */
 export interface JoinRequestFacts {
   chat: Chat
@@ -280,6 +295,29 @@ export class TelegramGateway {
     this.dispatcher.onBotChatJoinRequest(async (upd) => {
       try {
         await handler({ chat: upd.chat, user: upd.user, bio: upd.userBio || null, date: upd.date })
+      } catch (err) {
+        this.errorSink(err)
+      }
+    })
+  }
+
+  /**
+   * A reaction set or removed by a named member, in a chat where the bot is an
+   * admin. Today reactions reach us only as edits of the message, with nobody
+   * attached, so an account that never writes and only reacts is invisible.
+   * Not serialized through the chat queue: it acts on nothing.
+   */
+  onReaction(handler: (reaction: ReactionFacts) => Promise<void>): void {
+    this.dispatcher.onBotReactionUpdate(async (upd) => {
+      try {
+        await handler({
+          chatId: upd.chat.id,
+          messageId: upd.messageId,
+          actorId: upd.actor.id,
+          actorIsUser: upd.actor.type === 'user',
+          added: upd.after.length > upd.before.length,
+          date: upd.date
+        })
       } catch (err) {
         this.errorSink(err)
       }

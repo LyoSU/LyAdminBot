@@ -9681,6 +9681,24 @@ const main = async (): Promise<void> => {
   // burst of requests never sits in front of anything else the dispatcher holds.
   gateway.onJoinRequest(async (request) => { void handleJoinRequest(request).catch(() => { /* best-effort */ }) })
   gateway.onMemberRemoval(async (removal) => { void handleMemberRemoval(removal).catch(() => { /* best-effort */ }) })
+  /**
+   * SHADOW, 2026-12-17: does Telegram send this bot who reacted? A log line
+   * for the first ones after a boot and a running count, nothing stored and
+   * nothing decided. If they arrive, an account that never writes and only
+   * reacts becomes visible, and storing them is a separate decision.
+   */
+  const REACTION_SHADOW_LOG_FIRST = 30
+  const REACTION_SHADOW_LOG_EVERY = 500
+  let reactionsSeen = 0
+  gateway.onReaction(async (r) => {
+    reactionsSeen++
+    if (reactionsSeen <= REACTION_SHADOW_LOG_FIRST || reactionsSeen % REACTION_SHADOW_LOG_EVERY === 0) {
+      log.info('reaction_shadow', {
+        seen: reactionsSeen, chatId: r.chatId, messageId: r.messageId,
+        actorId: r.actorId, actorIsUser: r.actorIsUser, added: r.added
+      })
+    }
+  })
   gateway.onError((err) => log.error('handler_error', { err: err instanceof Error ? err : String(err) }))
   // Debug, not warn: a redelivery is the transport working as specified, and
   // the pipeline now absorbs it. It becomes interesting only in bulk, which

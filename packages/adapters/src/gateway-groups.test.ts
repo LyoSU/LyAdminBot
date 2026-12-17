@@ -29,3 +29,22 @@ describe('member updates reach both the join and the removal handler', () => {
     expect(joins).toEqual([7])
   })
 })
+
+describe('a reaction with its author reaches the reaction handler', () => {
+  it('maps who reacted, where, and whether one was added', async () => {
+    const gateway = new TelegramGateway({ apiId: 1, apiHash: 'x', session: new MemoryStorage() } as never)
+    const seen: unknown[] = []
+    gateway.onReaction(async (r) => { seen.push(r) })
+    const dispatcher = (gateway as unknown as { dispatcher: { dispatchUpdateNow(u: unknown): Promise<boolean> } }).dispatcher
+    const reaction = (before: unknown[], after: unknown[]) => ({
+      name: 'bot_reaction' as const,
+      data: { chat: { id: -1001 }, messageId: 5, actor: { id: 7, type: 'user' }, before, after, date: new Date(0) }
+    })
+    await dispatcher.dispatchUpdateNow(reaction([], ['👍']))
+    await dispatcher.dispatchUpdateNow(reaction(['👍'], []))
+    expect(seen).toEqual([
+      { chatId: -1001, messageId: 5, actorId: 7, actorIsUser: true, added: true, date: new Date(0) },
+      { chatId: -1001, messageId: 5, actorId: 7, actorIsUser: true, added: false, date: new Date(0) }
+    ])
+  })
+})
