@@ -5670,3 +5670,34 @@ describe('an emoji under a post from another channel', () => {
     }
   })
 })
+
+describe('profile spend — recorded, never weighed', () => {
+  const spend = {
+    paidDmStars: 250, premiumOnlyDm: true, emojiStatus: 'collectible', collectibleNames: 2,
+    colored: true, storiesUp: true, thirdPartyVerified: true
+  } as const
+  const empty = {
+    paidDmStars: null, premiumOnlyDm: false, emojiStatus: null, collectibleNames: 0,
+    colored: false, storiesUp: false, thirdPartyVerified: false
+  } as const
+  const KEYS = ['paidDmStars', 'premiumOnlyDm', 'emojiStatus', 'fragmentNames', 'colored', 'storiesUp', 'thirdPartyVerified']
+  const telemetry = (profileSpend: typeof spend | typeof empty | null) =>
+    ({ photoDcId: null, commonChatsCount: null, profileSpend })
+
+  it('writes what is set and decides nothing by it', async () => {
+    const v = await evaluateMessage(makeInput({ user: { ...newcomer, telemetry: telemetry(spend) } }), {})
+    expect(v.meta).toMatchObject({
+      paidDmStars: 250, premiumOnlyDm: true, emojiStatus: 'collectible', fragmentNames: 2,
+      colored: true, storiesUp: true, thirdPartyVerified: true
+    })
+    const plain = await evaluateMessage(makeInput({ user: newcomer }), {})
+    expect([v.action, v.reasonCode, v.decidedBy]).toEqual([plain.action, plain.reasonCode, plain.decidedBy])
+  })
+
+  it('writes nothing for an empty or unread profile', async () => {
+    for (const t of [telemetry(empty), telemetry(null)]) {
+      const v = await evaluateMessage(makeInput({ user: { ...newcomer, telemetry: t } }), {})
+      for (const k of KEYS) expect(v.meta).not.toHaveProperty(k)
+    }
+  })
+})

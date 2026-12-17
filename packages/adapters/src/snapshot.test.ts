@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { User } from '@mtcute/node'
+import { Long, User } from '@mtcute/node'
 import type { tl } from '@mtcute/node'
-import { buildUserSnapshot, buildChannelSnapshot, withLiveFacts, type UserHistory } from './snapshot.js'
+import { buildUserSnapshot, buildChannelSnapshot, profileSpendOf, withLiveFacts, type UserHistory } from './snapshot.js'
 
 const NOW = 1_781_000_000
 
@@ -146,5 +146,45 @@ describe('buildChannelSnapshot — an unread history is not an empty one', () =>
     const snap = buildChannelSnapshot(channel, null)
     expect(snap.messagesInChat).toBeNull()
     expect(snap.messagesGlobal).toBeNull()
+  })
+})
+
+describe('profileSpendOf — what the account set on its own profile', () => {
+  const raw = (o: Partial<tl.RawUser> = {}) =>
+    ({ _: 'user', id: 1, accessHash: Long.fromNumber(1), firstName: 'A', ...o }) as tl.RawUser
+
+  it('says nothing about an empty profile', () => {
+    expect(profileSpendOf(raw())).toEqual({
+      paidDmStars: null, premiumOnlyDm: false, emojiStatus: null, collectibleNames: 0,
+      colored: false, storiesUp: false, thirdPartyVerified: false
+    })
+  })
+
+  it('reads a paid-DM price from a TL long, not as NaN', () => {
+    expect(profileSpendOf(raw({ sendPaidMessagesStars: Long.fromNumber(250) })).paidDmStars).toBe(250)
+  })
+
+  it('tells a plain status from a bought one, and counts only uneditable usernames', () => {
+    const plain = profileSpendOf(raw({ emojiStatus: { _: 'emojiStatus', documentId: Long.fromNumber(1) } }))
+    expect(plain.emojiStatus).toBe('plain')
+    const bought = profileSpendOf(raw({
+      emojiStatus: { _: 'emojiStatusCollectible', collectibleId: Long.fromNumber(1), documentId: Long.fromNumber(1),
+        title: 't', slug: 's', patternDocumentId: Long.fromNumber(1), centerColor: 0, edgeColor: 0, patternColor: 0, textColor: 0 },
+      usernames: [
+        { _: 'username', username: 'mine', editable: true, active: true },
+        { _: 'username', username: 'bought', active: true }
+      ]
+    }))
+    expect(bought.emojiStatus).toBe('collectible')
+    expect(bought.collectibleNames).toBe(1)
+  })
+
+  it('flags a premium-only inbox, a colour, a story and an outside verification mark', () => {
+    expect(profileSpendOf(raw({
+      contactRequirePremium: true,
+      color: { _: 'peerColor', color: 3 },
+      storiesMaxId: { _: 'recentStory', maxId: 5 },
+      botVerificationIcon: Long.fromNumber(9)
+    }))).toMatchObject({ premiumOnlyDm: true, colored: true, storiesUp: true, thirdPartyVerified: true })
   })
 })

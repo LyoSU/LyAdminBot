@@ -198,9 +198,38 @@ export interface UserSnapshot {
  * enforced — 1.1 % against 26.6 % overall, and all five were forwards or
  * invites by people. A live week decides whether that survives selection.
  */
+/**
+ * What the account spent or set on its own profile, read off the user object
+ * that rides on every message (2026-12-17). None of it costs a call, and none
+ * of it is weighed: each is a candidate until a week of rows says otherwise.
+ *
+ *  - `paidDmStars`: stars charged for a private message to it. A seller can
+ *    make money that way; somebody who wants replies cannot set it.
+ *  - `premiumOnlyDm`: only Premium accounts may write to it privately, the
+ *    opposite of what a lure needs.
+ *  - `emojiStatus`: a status emoji (Premium), `collectible` when it is a gift
+ *    bought on the market.
+ *  - `collectibleNames`: usernames that cannot be edited, i.e. bought on
+ *    Fragment.
+ *  - `colored`: a name or profile colour picked by hand.
+ *  - `storiesUp`: an active story right now.
+ *  - `thirdPartyVerified`: an organisation's verification mark, which is not
+ *    Telegram's own and is the kind of thing a name can imitate.
+ */
+export interface ProfileSpend {
+  paidDmStars: number | null
+  premiumOnlyDm: boolean
+  emojiStatus: 'plain' | 'collectible' | null
+  collectibleNames: number
+  colored: boolean
+  storiesUp: boolean
+  thirdPartyVerified: boolean
+}
+
 export interface AccountTelemetry {
   photoDcId: number | null
   commonChatsCount: number | null
+  profileSpend?: ProfileSpend | null
   starsLevel?: number | null
   starGifts?: number | null
   channelPosts?: {

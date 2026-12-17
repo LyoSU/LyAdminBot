@@ -559,6 +559,17 @@ const evaluateCapped = async (
     if (telemetry.commonChatsCount !== null) meta['commonChats'] = telemetry.commonChatsCount
     if (typeof telemetry.starsLevel === 'number') meta['starsLevel'] = telemetry.starsLevel
     if (typeof telemetry.starGifts === 'number' && telemetry.starGifts > 0) meta['starGifts'] = telemetry.starGifts
+    // Only what is set: an empty profile is the common case and needs no ink.
+    const spend = telemetry.profileSpend
+    if (spend) {
+      if (spend.paidDmStars !== null && spend.paidDmStars > 0) meta['paidDmStars'] = spend.paidDmStars
+      if (spend.premiumOnlyDm) meta['premiumOnlyDm'] = true
+      if (spend.emojiStatus) meta['emojiStatus'] = spend.emojiStatus
+      if (spend.collectibleNames > 0) meta['fragmentNames'] = spend.collectibleNames
+      if (spend.colored) meta['colored'] = true
+      if (spend.storiesUp) meta['storiesUp'] = true
+      if (spend.thirdPartyVerified) meta['thirdPartyVerified'] = true
+    }
     const posts = telemetry.channelPosts
     if (posts) {
       // `pcPosts` is written even at zero: a channel with nothing in it is a

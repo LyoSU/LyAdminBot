@@ -2,8 +2,8 @@
  * UserSnapshot builder: merges what Telegram tells us about the sender
  * (free with the update) with what we remember about them (data layer).
  */
-import type { Chat, User } from '@mtcute/node'
-import type { AccountTelemetry, ExternalBanFacts, UserSnapshot } from '@lyadmin/core'
+import type { Chat, User, tl } from '@mtcute/node'
+import type { AccountTelemetry, ExternalBanFacts, ProfileSpend, UserSnapshot } from '@lyadmin/core'
 import { predictAccountAgeBoundsDays, predictAccountAgeDays } from './account-age.js'
 
 /** Persisted history the data layer provides (all fields best-effort). */
@@ -42,10 +42,28 @@ export interface UserProfileFacts {
  * object Telegram sends; the rest arrive with `users.getFullUser` when the
  * profile was enriched at all.
  */
+export const profileSpendOf = (raw: tl.RawUser): ProfileSpend => {
+  const status = raw.emojiStatus
+  const stars = raw.sendPaidMessagesStars
+  return {
+    // A TL `long`: a Long object, which `Number()` turns into NaN.
+    paidDmStars: stars !== undefined && stars !== null ? stars.toNumber() : null,
+    premiumOnlyDm: raw.contactRequirePremium === true,
+    emojiStatus: status?._ === 'emojiStatusCollectible' ? 'collectible'
+      : status?._ === 'emojiStatus' ? 'plain'
+        : null,
+    collectibleNames: (raw.usernames ?? []).filter((u) => u.editable !== true).length,
+    colored: raw.color !== undefined || raw.profileColor !== undefined,
+    storiesUp: raw.storiesMaxId !== undefined,
+    thirdPartyVerified: raw.botVerificationIcon !== undefined && raw.botVerificationIcon !== null
+  }
+}
+
 const telemetryOf = (
   sender: User, profile: UserProfileFacts | null
 ): AccountTelemetry => ({
   photoDcId: sender.photo?.raw.dcId ?? null,
+  profileSpend: sender.raw._ === 'user' ? profileSpendOf(sender.raw) : null,
   commonChatsCount: profile?.commonChatsCount ?? null,
   starsLevel: profile?.starsLevel ?? null,
   starGifts: profile?.starGifts ?? null,
