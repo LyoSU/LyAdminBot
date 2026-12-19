@@ -1058,14 +1058,25 @@ describe('extras editor', () => {
  * Three taps four minutes apart is a chat reacting; three taps in two seconds
  * is a crew. Names alone do not show that, so the span is part of the view.
  */
+describe('userProfileCard — a hidden voucher', () => {
+  it('neither names nor links them', () => {
+    const view = userProfileCard(uk, { userId: 5 } as Parameters<typeof userProfileCard>[1], {
+      chatId: -1001, isTrusted: true,
+      grant: { by: 98765, byLabel: null, via: 'toggle', agoSeconds: 60 }
+    })
+    expect(view.text).not.toContain('98765')
+    expect(view.text).toContain(uk.trust.hiddenGranter)
+  })
+})
+
 describe('voterListView', () => {
   const roster = {
     spam: [
-      { userId: 1, label: 'Олег', isAdmin: true, choice: 'spam' as const, changedMind: false },
-      { userId: 2, label: 'Марія', isAdmin: false, choice: 'spam' as const, changedMind: false }
+      { userId: 1, label: 'Олег', isAdmin: true, nameHidden: false, choice: 'spam' as const, changedMind: false },
+      { userId: 2, label: 'Марія', isAdmin: false, nameHidden: false, choice: 'spam' as const, changedMind: false }
     ],
     ham: [
-      { userId: 3, label: 'Ігор', isAdmin: false, choice: 'ham' as const, changedMind: true }
+      { userId: 3, label: 'Ігор', isAdmin: false, nameHidden: false, choice: 'ham' as const, changedMind: true }
     ],
     spanSeconds: 240
   }
@@ -1083,6 +1094,18 @@ describe('voterListView', () => {
     expect(text).toContain(uk.vote.voters.changedMark)
   })
 
+  it('neither names nor links an admin whose name is hidden, in both formats', () => {
+    const hidden = {
+      spam: [{ userId: 98765, label: null, isAdmin: true, nameHidden: true, choice: 'spam' as const, changedMind: false }],
+      ham: [], spanSeconds: null
+    }
+    for (const format of ['html', 'text'] as const) {
+      const text = voterListView(uk, hidden, format)
+      expect(text).not.toContain('98765')
+      expect(text).toContain(`${uk.hiddenAdmin} (${uk.vote.voters.adminMark})`)
+    }
+  })
+
   it('shows how long the voting took', () => {
     expect(voterListView(uk, roster)).toContain(uk.vote.voters.span(`4${uk.profile.units.m}`))
   })
@@ -1094,7 +1117,7 @@ describe('voterListView', () => {
 
   it('escapes a name that is trying to be markup', () => {
     const text = voterListView(uk, {
-      spam: [{ userId: 1, label: '<b>bold</b>', isAdmin: false, choice: 'spam' as const, changedMind: false }],
+      spam: [{ userId: 1, label: '<b>bold</b>', isAdmin: false, nameHidden: false, choice: 'spam' as const, changedMind: false }],
       ham: [], spanSeconds: null
     })
     expect(text).toContain('&lt;b&gt;bold&lt;/b&gt;')
@@ -1103,7 +1126,7 @@ describe('voterListView', () => {
 
   it('falls back to the id for a ballot cast before names were stored', () => {
     const text = voterListView(uk, {
-      spam: [{ userId: 777, label: null, isAdmin: false, choice: 'spam' as const, changedMind: false }],
+      spam: [{ userId: 777, label: null, isAdmin: false, nameHidden: false, choice: 'spam' as const, changedMind: false }],
       ham: [], spanSeconds: null
     })
     expect(text).toContain('777')
@@ -1114,7 +1137,7 @@ describe('voterListView', () => {
     // callback alert, so a 40-voter roster must not be produced only to be cut
     // mid-name.
     const many = Array.from({ length: 40 }, (_, i) => ({
-      userId: i, label: `Учасник ${i}`, isAdmin: false, choice: 'spam' as const, changedMind: false
+      userId: i, label: `Учасник ${i}`, isAdmin: false, nameHidden: false, choice: 'spam' as const, changedMind: false
     }))
     const text = voterListView(uk, { spam: many, ham: [], spanSeconds: 60 })
     expect(text.length).toBeLessThan(1200)
@@ -1125,7 +1148,7 @@ describe('voterListView', () => {
     // A callback alert does not parse HTML, so tags would show up literally and
     // an escaped name would read as &lt;b&gt; to the person asking.
     const text = voterListView(uk, {
-      spam: [{ userId: 1, label: '<b>bold</b>', isAdmin: false, choice: 'spam' as const, changedMind: false }],
+      spam: [{ userId: 1, label: '<b>bold</b>', isAdmin: false, nameHidden: false, choice: 'spam' as const, changedMind: false }],
       ham: [], spanSeconds: null
     }, 'text')
     // Our own markup is gone from every heading...

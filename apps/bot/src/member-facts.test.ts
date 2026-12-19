@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MemberFactsCache, MEMBER_FACTS_TTL_MS } from './member-facts.js'
+import { MemberFactsCache, adminNameIsPublic, MEMBER_FACTS_TTL_MS } from './member-facts.js'
 
 const DAY_MS = 86_400_000
 
@@ -96,7 +96,7 @@ describe('MemberFactsCache', () => {
     const l = lookup([() => null])
 
     const facts = await cache.get(-100, 7, l.call)
-    expect(facts).toEqual({ isAdmin: false, joinedAgoSeconds: null, isParticipant: false })
+    expect(facts).toEqual({ isAdmin: false, isAnonymous: false, joinedAgoSeconds: null, isParticipant: false })
     expect(l.calls).toBe(1)
   })
 
@@ -245,7 +245,7 @@ describe('MemberFacts — is this person in the chat at all', () => {
     const cache = new MemberFactsCache()
     const l = lookup([throws('Telegram API error 400: USER_ID_INVALID')])
     const facts = await cache.get(-1001234, -1001234, l.call)
-    expect(facts).toEqual({ isAdmin: true, joinedAgoSeconds: null, isParticipant: true })
+    expect(facts).toEqual({ isAdmin: true, isAnonymous: true, joinedAgoSeconds: null, isParticipant: true })
     expect(l.calls).toBe(0)
     // Any other chat id is not.
     expect((await cache.get(-1001234, -1009999, l.call)).isAdmin).toBe(false)
@@ -261,5 +261,29 @@ describe('MemberFacts — is this person in the chat at all', () => {
     cache.invalidate(1, 2)
     expect((await cache.get(1, 2, l.call)).isParticipant).toBe(false)
     expect(l.calls).toBe(2)
+  })
+})
+
+describe('adminNameIsPublic', () => {
+  const named = async (answer: () => unknown): Promise<boolean> =>
+    adminNameIsPublic(await new MemberFactsCache().get(-100, 7, lookup([answer]).call))
+
+  it('names an admin who does not hide', async () => {
+    expect(await named(() => ({ status: 'admin', permissions: { anonymous: false } }))).toBe(true)
+    expect(await named(() => ({ status: 'creator', permissions: {} }))).toBe(true)
+  })
+
+  it('withholds an anonymous admin or creator, who keep their authority', async () => {
+    for (const status of ['admin', 'creator']) {
+      const answer = (): unknown => ({ status, permissions: { anonymous: true } })
+      expect(await named(answer)).toBe(false)
+      expect((await new MemberFactsCache().get(-100, 7, lookup([answer]).call)).isAdmin).toBe(true)
+    }
+  })
+
+  it('withholds when Telegram did not answer or the person is no longer an admin', async () => {
+    expect(await named(throws('TIMEOUT'))).toBe(false)
+    expect(await named(() => null)).toBe(false)
+    expect(await named(member('member'))).toBe(false)
   })
 })

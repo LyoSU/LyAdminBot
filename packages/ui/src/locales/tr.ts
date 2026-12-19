@@ -124,6 +124,7 @@ export const tr: Locale = {
 
   writeFailed: '⚠️ Kaydedilmedi — tekrar dene.',
   hiddenName: (userId) => `kullanıcı ${userId}`,
+  hiddenAdmin: 'adı gizli',
   panelForChat: (chatTitle) => `💬 Grup: <b>${chatTitle}</b>`,
 
   lang: {
@@ -526,6 +527,7 @@ export const tr: Locale = {
     untrustButton: '🔓 Güveni kaldır',
     added: 'Bu sohbetin güvenilir listesine eklendi.',
     removed: 'Güven kaldırıldı.',
+    hiddenGranter: 'bir yönetici (adı gizli)',
     grantedBy: (who, span, via) =>
       `✅ Güven veren: ${who}, ${ago(span)}` +
       (via === 'override' ? ' (botun kararını geri aldı)' : via === 'vote' ? ' (yönetici oyuyla)' : ''),

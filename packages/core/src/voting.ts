@@ -126,6 +126,8 @@ export interface VoterEntry {
   /** Null for ballots cast before names were stored — render the id instead. */
   label: string | null
   isAdmin: boolean
+  /** An admin whose name must not be shown; `label` is null then. */
+  nameHidden: boolean
   choice: VoteChoice
   /** They voted more than one way; only the last one counted. */
   changedMind: boolean
@@ -158,8 +160,14 @@ const timestampMs = (at: unknown): number | null => {
  * Order within a group is first-appearance, which is arrival order because the
  * store appends. A re-voter therefore keeps their original position rather than
  * jumping to the end: the roster reads as the sequence the chat lived through.
+ *
+ * An admin is named only when listed in `publicAdmins`. Telegram lets an admin
+ * stay anonymous, and a roster saying "name (admin)" undoes that for the whole
+ * chat; hidden is the default so a caller that forgets to ask reveals nobody.
  */
-export const voterRoster = (ballots: VoteBallot[]): VoterRoster => {
+export const voterRoster = (
+  ballots: VoteBallot[], publicAdmins: ReadonlySet<number> = new Set()
+): VoterRoster => {
   const valid = validBallots(ballots)
   const entries = new Map<number, VoterEntry>()
   const choicesSeen = new Map<number, Set<VoteChoice>>()
@@ -170,12 +178,16 @@ export const voterRoster = (ballots: VoteBallot[]): VoterRoster => {
     choicesSeen.set(ballot.userId, seen)
 
     const existing = entries.get(ballot.userId)
+    const nameHidden = ballot.isAdmin === true && !publicAdmins.has(ballot.userId)
     const entry: VoterEntry = {
       userId: ballot.userId,
       // A later ballot with no label must not erase a name we already had.
-      label: (typeof ballot.label === 'string' && ballot.label !== '')
-        ? ballot.label
-        : existing?.label ?? null,
+      label: nameHidden
+        ? null
+        : (typeof ballot.label === 'string' && ballot.label !== '')
+          ? ballot.label
+          : existing?.label ?? null,
+      nameHidden,
       isAdmin: ballot.isAdmin === true,
       choice: ballot.choice,
       // Either shape: the stored flag on a deduplicated ballot, or two choices

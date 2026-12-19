@@ -40,6 +40,11 @@ const SWEEP_ABOVE = 10_000
 
 export interface MemberFacts {
   isAdmin: boolean
+  /**
+   * The admin has "Remain anonymous" on: Telegram hides their role from the
+   * chat, so nothing the bot posts may tie their name to it.
+   */
+  isAnonymous: boolean
   /** Seconds since Telegram says they joined; null when it did not say. */
   joinedAgoSeconds: number | null
   /**
@@ -67,7 +72,10 @@ export interface MemberFacts {
 }
 
 /** The shape we read out of `getChatMember`, as loosely as it is worth reading. */
-export type MemberAnswer = { status?: unknown; joinedDate?: unknown; isMember?: unknown } | null | undefined
+export type MemberAnswer = {
+  status?: unknown; joinedDate?: unknown; isMember?: unknown
+  permissions?: { anonymous?: unknown } | null
+} | null | undefined
 
 /**
  * A message whose sender is the group itself.
@@ -82,12 +90,21 @@ export type MemberAnswer = { status?: unknown; joinedDate?: unknown; isMember?: 
 export const isAnonymousAdminSender = (senderId: number, chatId: number): boolean =>
   senderId === chatId
 
-export const ANONYMOUS_ADMIN: MemberFacts = { isAdmin: true, joinedAgoSeconds: null, isParticipant: true }
+export const ANONYMOUS_ADMIN: MemberFacts = { isAdmin: true, isAnonymous: true, joinedAgoSeconds: null, isParticipant: true }
 
-const NOT_AN_ADMIN: MemberFacts ={ isAdmin: false, joinedAgoSeconds: null, isParticipant: null }
+const NOT_AN_ADMIN: MemberFacts = { isAdmin: false, isAnonymous: false, joinedAgoSeconds: null, isParticipant: null }
 
 /** Telegram answered, and the answer names nobody. */
-const NOT_A_MEMBER: MemberFacts = { isAdmin: false, joinedAgoSeconds: null, isParticipant: false }
+const NOT_A_MEMBER: MemberFacts = { isAdmin: false, isAnonymous: false, joinedAgoSeconds: null, isParticipant: false }
+
+/**
+ * May the bot show this person's name as an admin's?
+ *
+ * Only on a positive answer. A failed lookup and somebody no longer an admin
+ * both read as "no": a name withheld costs a detail, a name shown cannot be
+ * taken back.
+ */
+export const adminNameIsPublic = (facts: MemberFacts): boolean => facts.isAdmin && !facts.isAnonymous
 
 const timestampMs = (at: unknown): number | null => {
   if (typeof at !== 'string' && typeof at !== 'number' && !(at instanceof Date)) return null
@@ -174,6 +191,7 @@ export class MemberFactsCache {
     const joinedMs = timestampMs(member.joinedDate)
     return {
       isAdmin: member.status === 'admin' || member.status === 'creator',
+      isAnonymous: member.permissions?.anonymous === true,
       isParticipant: true,
       // Clamped: a join date in the future is a clock disagreement, not
       // negative tenure, and negative tenure would read as "brand new".

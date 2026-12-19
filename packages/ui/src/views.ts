@@ -1138,10 +1138,11 @@ export const userProfileCard = (
     isTrusted: boolean
     /**
      * Who vouched, for a trusted member. `byLabel` is shown as given and linked
-     * to `by`; null renders the "not recorded" line rather than nothing, because
+     * to `by`; a null `byLabel` is an admin whose name must not be shown, and
+     * is neither named nor linked. A null grant renders the "not recorded" line rather than nothing, because
      * an absent line would read as "nobody vouched".
      */
-    grant?: { by: number; byLabel: string; via: 'override' | 'vote' | 'toggle'; agoSeconds: number } | null
+    grant?: { by: number; byLabel: string | null; via: 'override' | 'vote' | 'toggle'; agoSeconds: number } | null
   } | null = null
 ): ViewMessage => ({
   text: [
@@ -1149,7 +1150,9 @@ export const userProfileCard = (
     ...(action?.isTrusted
       ? ['', action.grant
           ? locale.trust.grantedBy(
-            userMention(action.grant.by, action.grant.byLabel),
+            action.grant.byLabel === null
+              ? locale.trust.hiddenGranter
+              : userMention(action.grant.by, action.grant.byLabel),
             humanSpan(locale, action.grant.agoSeconds),
             action.grant.via)
           : locale.trust.grantUnknown]
@@ -1939,7 +1942,11 @@ const voterLine = (locale: Locale, voter: VoterEntry, format: VoterListFormat): 
   // A display name is whatever the person set it to, so it is markup until
   // escaped — the same rule `viewHtml` enforces for every other user string.
   const raw = voter.label ?? String(voter.userId)
-  const name = format === 'html' ? userMention(voter.userId, raw) : raw
+  // A hidden admin gets neither name nor id: the mention link alone would
+  // identify them.
+  const name = voter.nameHidden
+    ? locale.hiddenAdmin
+    : format === 'html' ? userMention(voter.userId, raw) : raw
   return marks.length > 0 ? ` • ${name} (${marks.join(', ')})` : ` • ${name}`
 }
 

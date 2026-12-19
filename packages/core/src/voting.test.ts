@@ -136,6 +136,16 @@ describe('voterRoster', () => {
     expect(roster.ham.map((v) => v.label)).toEqual(['Марія'])
   })
 
+  it('withholds an admin\'s name unless told it is public', () => {
+    const ballots: VoteBallot[] = [
+      { userId: 1, choice: 'spam', isAdmin: true, label: 'Admin' },
+      { userId: 2, choice: 'spam', isAdmin: false, label: 'Member' }
+    ]
+    expect(voterRoster(ballots).spam.map((v) => [v.label, v.nameHidden])).toEqual([[null, true], ['Member', false]])
+    expect(voterRoster(ballots, new Set([1])).spam.map((v) => [v.label, v.nameHidden]))
+      .toEqual([['Admin', false], ['Member', false]])
+  })
+
   it('lists a re-voter once, under their latest choice', () => {
     const roster = voterRoster([
       { userId: 1, choice: 'spam', isAdmin: false, label: 'Олег' },

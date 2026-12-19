@@ -164,6 +164,8 @@ export interface Locale {
    * (the link still resolves) without carrying the payload.
    */
   hiddenName: (userId: number) => string
+  /** Stands where an admin's name would, when the admin stays anonymous. */
+  hiddenAdmin: string
 
   /**
    * Which group a PM panel is about. `chatTitle` arrives pre-escaped.
@@ -630,6 +632,8 @@ export interface Locale {
     added: string
     /** Toast after revoking trust. */
     removed: string
+    /** `who` for `grantedBy` when the admin stays anonymous. */
+    hiddenGranter: string
     /**
      * Provenance line on the /check card of a trusted member (HTML). `who` is a
      * ready mention, `ago` a formatted span. Trust never expires, so the card

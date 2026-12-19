@@ -137,6 +137,7 @@ export const uk: Locale = {
 
   writeFailed: '⚠️ Не зберіг — спробуй ще раз.',
   hiddenName: (userId) => `користувач ${userId}`,
+  hiddenAdmin: 'ім’я приховано',
   panelForChat: (chatTitle) => `💬 Група: <b>${chatTitle}</b>`,
 
   lang: {
@@ -542,6 +543,7 @@ export const uk: Locale = {
     untrustButton: '🔓 Зняти довіру',
     added: 'Додав у довірені цього чату.',
     removed: 'Зняв довіру.',
+    hiddenGranter: 'адміна (ім’я приховано)',
     grantedBy: (who, span, via) =>
       `✅ Довіра від ${who}, ${ago(span)}` +
       (via === 'override' ? ' (скасування рішення бота)' : via === 'vote' ? ' (голос адміна)' : ''),

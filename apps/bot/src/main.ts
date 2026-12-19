@@ -79,7 +79,7 @@ import { refusesTheReceiver, telegramErrorName } from './telegram-error.js'
 import { channelReportRoute, reportPath, reportTellsNoRights, reportVoteRoute, rulesFirst } from './report-route.js'
 import { sendWithReplyFallback } from './reply-fallback.js'
 import { captchaLift, readMemberRestriction } from './captcha-lift.js'
-import { MemberFactsCache, isAnonymousAdminSender, type MemberFacts } from './member-facts.js'
+import { MemberFactsCache, adminNameIsPublic, isAnonymousAdminSender, type MemberFacts } from './member-facts.js'
 import { safeShieldLookup, shieldReason, shieldedActions, shieldedBallot } from './shield.js'
 import { JOIN_WINDOW_MS, JoinRateTracker } from './join-rate.js'
 import { FloodTracker } from './flood.js'
@@ -1375,6 +1375,10 @@ const chatMemberFacts = (chatId: number, userId: number): Promise<MemberFacts> =
 
 const isChatAdmin = async (chatId: number, userId: number): Promise<boolean> =>
   (await chatMemberFacts(chatId, userId)).isAdmin
+
+/** Whether a message may name this person as an admin — see `adminNameIsPublic`. */
+const mayNameAdmin = async (chatId: number, userId: number): Promise<boolean> =>
+  adminNameIsPublic(await chatMemberFacts(chatId, userId))
 
 /**
  * The one answer to "may the bot act on this person, or put them to a vote?".
@@ -3405,16 +3409,20 @@ const buildLiveFacts = async (chatId: number, target: User): Promise<UserFacts> 
  * stale, and the id is what the mention links to anyway. A failed lookup still
  * names them — by number — because "trusted by somebody" is the one answer this
  * line exists to replace.
+ *
+ * An anonymous admin is the exception: the card is posted in the group, so
+ * they come back with no label and the card says the name is hidden.
  */
 const trustGrantView = async (
-  groupDoc: unknown, userId: number
-): Promise<{ by: number; byLabel: string; via: 'override' | 'vote' | 'toggle'; agoSeconds: number } | null> => {
+  chatId: number, groupDoc: unknown, userId: number
+): Promise<{ by: number; byLabel: string | null; via: 'override' | 'vote' | 'toggle'; agoSeconds: number } | null> => {
   const grant = trustGrantOf(groupDoc, userId)
   if (!grant) return null
-  const [admin] = await gateway.tg.getUsers([grant.by]).catch(() => [null])
+  const named = await mayNameAdmin(chatId, grant.by)
+  const [admin] = named ? await gateway.tg.getUsers([grant.by]).catch(() => [null]) : [null]
   return {
     by: grant.by,
-    byLabel: admin?.displayName ?? `#${grant.by}`,
+    byLabel: named ? admin?.displayName ?? `#${grant.by}` : null,
     via: grant.via,
     agoSeconds: Math.max(0, (Date.now() - grant.at.getTime()) / 1000)
   }
@@ -3430,7 +3438,7 @@ const checkCard = async (chat: Chat, target: User, caller: User, locale: Locale)
   return userProfileCard(locale, facts, {
     chatId: chat.id,
     isTrusted: checkTrusted,
-    grant: checkTrusted ? await trustGrantView(checkDoc, target.id) : null
+    grant: checkTrusted ? await trustGrantView(chat.id, checkDoc, target.id) : null
   })
 }
 
@@ -5816,7 +5824,7 @@ const answerCohortCard = async (
   }
   cohortCards.delete(key)
   const groupLoc = await groupLocale(chatId)
-  const adminLabel = escapeName(admin.displayName)
+  const adminLabel = await mayNameAdmin(chatId, admin.id) ? escapeName(admin.displayName) : groupLoc.hiddenAdmin
   if (act === 'undo') {
     // The bot's own cohort ban, taken back: each person goes through the same
     // correction an admin's "Not spam" runs, so each is an override on record
@@ -9124,7 +9132,7 @@ const wireCallbacks = (): void => {
       const card = userProfileCard(locale, facts, {
         chatId,
         isTrusted,
-        grant: isTrusted ? await trustGrantView(groupDoc, userId) : null
+        grant: isTrusted ? await trustGrantView(chatId, groupDoc, userId) : null
       })
       log.info('profile_opened', { chatId, userId, by: query.user.id, via: 'why_card' })
       await tgSendText(query.user.id, viewHtml(card.text), {
@@ -9486,7 +9494,14 @@ const wireCallbacks = (): void => {
         await query.answer({ text: locale.vote.voters.notForTarget, alert: true })
         return
       }
-      const roster = voterRoster((vote['ballots'] ?? []) as VoteBallot[])
+      const ballots = (vote['ballots'] ?? []) as VoteBallot[]
+      // Asked now rather than stored with the ballot, so ballots cast before
+      // this check existed are covered too.
+      const publicAdmins = new Set<number>()
+      await Promise.all([...new Set(ballots.filter((b) => b.isAdmin).map((b) => b.userId))].map(async (id) => {
+        if (await mayNameAdmin(chatId, id)) publicAdmins.add(id)
+      }))
+      const roster = voterRoster(ballots, publicAdmins)
       // Whispered where the API allows it, and otherwise as a callback alert:
       // both are private to the tapper, the whisper just fits more names.
       const whispered = config.ephemeralCaptcha

@@ -137,6 +137,7 @@ export const by: Locale = {
 
   writeFailed: '⚠️ Не збярог — спрабуй яшчэ раз.',
   hiddenName: (userId) => `карыстальнік ${userId}`,
+  hiddenAdmin: 'імя схавана',
   panelForChat: (chatTitle) => `💬 Група: <b>${chatTitle}</b>`,
 
   lang: {
@@ -541,6 +542,7 @@ export const by: Locale = {
     untrustButton: '🔓 Зняць давер',
     added: 'Дадаў у даверныя гэтага чата.',
     removed: 'Зняў давер.',
+    hiddenGranter: 'адміна (імя схавана)',
     grantedBy: (who, span, via) =>
       `✅ Давер ад ${who}, ${ago(span)}` +
       (via === 'override' ? ' (адмена рашэння бота)' : via === 'vote' ? ' (голас адміна)' : ''),

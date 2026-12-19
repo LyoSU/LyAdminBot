@@ -128,6 +128,7 @@ export const en: Locale = {
 
   writeFailed: '⚠️ Not saved — try again.',
   hiddenName: (userId) => `user ${userId}`,
+  hiddenAdmin: 'name hidden',
   panelForChat: (chatTitle) => `💬 Group: <b>${chatTitle}</b>`,
 
   lang: {
@@ -530,6 +531,7 @@ export const en: Locale = {
     untrustButton: '🔓 Untrust',
     added: 'Added to this chat’s trusted list.',
     removed: 'Trust revoked.',
+    hiddenGranter: 'an admin (name hidden)',
     grantedBy: (who, span, via) =>
       `✅ Trusted by ${who}, ${ago(span)}` +
       (via === 'override' ? ' (reversed a bot decision)' : via === 'vote' ? ' (by an admin’s vote)' : ''),
