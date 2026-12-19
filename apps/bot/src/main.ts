@@ -33,7 +33,7 @@ import {
   type MediaCategory, type PipelinePorts, type Signal, type UserSnapshot, type Verdict, type VoteBallot
 } from '@lyadmin/core'
 import {
-  chatMigrationOf, forumTopicId,
+  chatMigrationOf, ephemeralTopicId, fetchMigratedFrom, forumTopicId, serviceTexts,
   TelegramGateway, applyVerdict, buildUserSnapshot, buildChannelSnapshot, withLiveFacts, normalizeMessage,
   editBaselineOf, classifyEditDelivery,
   fetchUserProfile, userHasProfilePhoto, downloadMessageImage, downloadAvatarBase64, downloadStoriesBase64, rawPhotoToBase64,
@@ -1555,7 +1555,7 @@ const MENTION_REJECTED = /ENTITY|MENTION|USER_INVALID|PEER_ID_INVALID/i
 const tgSendText = async (
   ...[peer, text, params]: Parameters<typeof gateway.tg.sendText>
 ): ReturnType<typeof gateway.tg.sendText> => {
-  params = { ...params, ...topicParams(peer, params) }
+  params = { ...params, ...await topicParams(peer, params) }
   try {
     return await gateway.tg.sendText(peer, text, params)
   } catch (err) {
@@ -6848,13 +6848,17 @@ const silenceUnderIncident = async (params: {
   senderId: number
   senderLabel: string
   messageId: number
+  /** The message is the line that created a topic — the topic goes with it. */
+  opensTopic: boolean
   /** Album parts delivered with it — one post, so they go together. */
   albumIds: readonly number[]
   incident: Incident
   locale: Locale
 }): Promise<void> => {
   const { chat, senderId, messageId, incident } = params
-  const deleted = await gateway.tg.deleteMessagesById(chat.id, [messageId, ...params.albumIds])
+  const deleted = await (params.opensTopic
+    ? gateway.tg.deleteForumTopicHistory(chat.id, messageId)
+    : gateway.tg.deleteMessagesById(chat.id, [messageId, ...params.albumIds]))
     .then(() => true)
     .catch(() => false)
   if (!deleted) {
@@ -6993,6 +6997,34 @@ const handleMemberJoin = async (chat: Chat, user: User, entry: JoinEntryFacts | 
   void screenJoiners(chat, [user], 0).catch(() => { /* best-effort */ })
 }
 
+const migrationsAsked = new Set<number>()
+/**
+ * Bring back the record of a chat that became a supergroup before the bot
+ * handled that (2026-12-19), or while it was down. Asked once per chat, and
+ * only where nobody has saved settings since: those would win anyway.
+ *
+ * Detached: the member list may be long, and the chat must not wait for it.
+ */
+const recoverMigration = async (
+  chatId: number, groupDoc: { settings?: unknown; migrationCheckedAt?: unknown }
+): Promise<void> => {
+  if (groupDoc.settings !== undefined || groupDoc.migrationCheckedAt !== undefined) return
+  if (migrationsAsked.has(chatId)) return
+  migrationsAsked.add(chatId)
+  try {
+    const from = await fetchMigratedFrom(gateway.tg, chatId)
+    if (from !== null) {
+      const outcome = await store.migrateChat(from, chatId)
+      chatIdentities.delete(chatId)
+      log.info('chat_migration_recovered', { from, to: chatId, outcome })
+    }
+    await store.markMigrationChecked(chatId)
+  } catch (err) {
+    // Left unmarked: the next start asks again.
+    log.warn('chat_migration_recovery_failed', { chatId, err: err instanceof Error ? err : String(err) })
+  }
+}
+
 const handleMessage = (incoming: IncomingMessage): Promise<void> => {
   const { message } = incoming
   return inTopic(message.chat.id, forumTopicId(message.raw.replyTo),
@@ -7050,8 +7082,16 @@ const handleMessageHere = async ({ message, isEdit, albumSiblings }: IncomingMes
         void recorded.then(() => screenJoiners(chat, unclaimed, message.id)).catch(() => { /* best-effort */ })
       }
     }
-    return
+    // A line carrying words a member wrote goes on to be judged like a message.
+    if (serviceTexts(message.raw).length === 0) return
   }
+  /**
+   * Telegram refuses to delete the line that created a topic; the topic goes
+   * instead. Only in this handler, seconds after it was opened, when nobody
+   * else has written there: a ballot that closes hours later must not take a
+   * whole discussion with it.
+   */
+  const opensTopic = message.action?.type === 'topic_created'
 
   const rawSender = message.sender
   /**
@@ -7098,6 +7138,7 @@ const handleMessageHere = async ({ message, isEdit, albumSiblings }: IncomingMes
   // ── chat policy ─────────────────────────────────────────────────────
   const groupDoc = await store.getGroupDoc(chat.id).catch(() => null)
   const policy = groupDocToChatPolicy(groupDoc as never)
+  if (chat.chatType === 'supergroup' && groupDoc !== null) void recoverMigration(chat.id, groupDoc)
 
   /**
    * Commands are a USER surface: a channel posting "/banan" is not an admin,
@@ -7292,6 +7333,7 @@ const handleMessageHere = async ({ message, isEdit, albumSiblings }: IncomingMes
         senderId: sender.id,
         senderLabel: sender.displayName,
         messageId: message.id,
+        opensTopic,
         albumIds: albumSiblings.map((part) => part.id),
         incident: memo,
         locale: resolveLocale((groupDoc as { settings?: { locale?: string } } | null)?.settings?.locale)
@@ -7961,7 +8003,12 @@ const handleMessageHere = async ({ message, isEdit, albumSiblings }: IncomingMes
       senderIsSelf: sender.id === selfId,
       senderIsTrusted: policy.trustedUserIds.includes(sender.id)
     },
-    moderationActions
+    opensTopic
+      ? {
+        ...moderationActions,
+        deleteMessage: async (chatId, topicId) => { await gateway.tg.deleteForumTopicHistory(chatId, topicId) }
+      }
+      : moderationActions
   )
 
   // Shadow only — see `scheduleProfileRecheck`. `avatars` is null when the
@@ -8766,7 +8813,7 @@ const handleMessageHere = async ({ message, isEdit, albumSiblings }: IncomingMes
 }
 
 const wireCallbacks = (): void => {
-  gateway.onCallbackQuery(async (query) => {
+  const handleTap: Parameters<typeof gateway.onCallbackQuery>[0] = async (query) => {
     const { kind, parts } = parseCallback(query.dataStr ?? '')
     const locale = await localeFor(query.user.id, query.user.language)
 
@@ -9651,12 +9698,19 @@ const wireCallbacks = (): void => {
           .catch(() => { /* already gone with its own TTL */ })
       }
     }
-  })
+  }
+  gateway.onCallbackQuery((query) => inTopic(
+    query.chat.id,
+    query.chat instanceof Chat && query.chat.isForum
+      ? async () => forumTopicId((await query.getMessage())?.raw.replyTo)
+      : null,
+    () => handleTap(query)
+  ))
 
   // Taps on a whispered prompt arrive as their own update type, so they need
   // their own subscription. The captcha is the only thing sent ephemerally, and
   // anything else reaching here is not something we put on screen.
-  gateway.onEphemeralCallbackQuery(async (query) => {
+  const handleWhisperTap: Parameters<typeof gateway.onEphemeralCallbackQuery>[0] = async (query) => {
     const { kind, parts } = parseCallback(query.dataStr)
     /**
      * The trust button of a `/check` card that was answered ephemerally. Same
@@ -9712,7 +9766,10 @@ const wireCallbacks = (): void => {
     await passCaptcha(chatId, userId, locale, 'whisper', async (text) => {
       await gateway.tg.answerCallbackQuery(query.id, text === undefined ? {} : { text })
     })
-  })
+  }
+  gateway.onEphemeralCallbackQuery((query) => query.chat instanceof Chat
+    ? inTopic(query.chat.id, ephemeralTopicId(query.chat, query.message.raw), () => handleWhisperTap(query))
+    : handleWhisperTap(query))
 }
 
 const main = async (): Promise<void> => {
@@ -9733,7 +9790,8 @@ const main = async (): Promise<void> => {
   const restoredGates = await restoreCaptchaGates()
 
   gateway.onMessage(handleMessage)
-  gateway.onEphemeralCommand(handleEphemeralCommand)
+  gateway.onEphemeralCommand((command) =>
+    inTopic(command.chat.id, command.topicId, () => handleEphemeralCommand(command)))
   // Detached: the grace wait must not hold up the updates behind it.
   gateway.onMemberJoin(async (chat, user, entry) => { void handleMemberJoin(chat, user, entry).catch(() => { /* best-effort */ }) })
   // Shadow only (2026-10-14): fire-and-forget like the member update, so a

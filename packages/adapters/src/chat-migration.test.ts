@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { tl } from '@mtcute/node'
+import { fetchMigratedFrom } from './chat-profile.js'
 import { chatMigrationOf } from './chat-migration.js'
 
 const service = (action: tl.TypeMessageAction) => ({ _: 'messageService', action })
@@ -14,5 +15,13 @@ describe('chatMigrationOf', () => {
   it('is null for every other message', () => {
     expect(chatMigrationOf(service({ _: 'messageActionPinMessage' }), -1)).toBeNull()
     expect(chatMigrationOf({ _: 'message' }, -1)).toBeNull()
+  })
+})
+
+describe('fetchMigratedFrom', () => {
+  const tg = (migratedFrom: unknown) => ({ getFullChat: async () => ({ migratedFrom }) }) as never
+  it('names the old group by its marked id, or nothing', async () => {
+    expect(await fetchMigratedFrom(tg({ chatId: 123, msgId: 9 }), -1)).toBe(-123)
+    expect(await fetchMigratedFrom(tg(null), -1)).toBeNull()
   })
 })

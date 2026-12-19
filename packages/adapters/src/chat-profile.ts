@@ -15,6 +15,7 @@
  * single message.
  */
 import type { TelegramClient, User } from '@mtcute/node'
+import { getMarkedPeerId } from '@mtcute/node/utils.js'
 
 /**
  * A description is edited rarely; six hours bounds how long a stale one can
@@ -124,6 +125,15 @@ export const fetchChatMemberCount = async (
 ): Promise<number | null> => {
   const full = await tg.getFullChat(chatId)
   return full.membersCount > 0 ? full.membersCount : null
+}
+
+/** The basic group this supergroup grew out of, as a marked id; null for none. */
+export const fetchMigratedFrom = async (
+  tg: Pick<TelegramClient, 'getFullChat'>,
+  chatId: number
+): Promise<number | null> => {
+  const { migratedFrom } = await tg.getFullChat(chatId)
+  return migratedFrom === null ? null : getMarkedPeerId({ _: 'peerChat', chatId: migratedFrom.chatId })
 }
 
 /**

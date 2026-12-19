@@ -1547,6 +1547,7 @@ export class MongoStore {
    * move in both chats.
    */
   async migrateChat(from: number, to: number): Promise<'moved' | 'nothing' | 'conflict'> {
+    const emptied: unknown[] = []
     for (let attempt = 0; ; attempt += 1) {
       const old = await this.groups.findOne({ group_id: from }, { projection: { _id: 1 } })
       if (!old) return 'nothing'
@@ -1562,7 +1563,7 @@ export class MongoStore {
           if (attempt < 2 && shell['settings'] === undefined) continue
           return 'conflict'
         }
-        await this.adoptMembers(shell['_id'], oldId)
+        emptied.push(shell['_id'])
       }
       try {
         const moved = await this.groups.updateOne({ _id: oldId, group_id: from }, { $set: { group_id: to } })
@@ -1575,26 +1576,38 @@ export class MongoStore {
       await this.warnings.updateMany({ chatId: from }, { $set: { chatId: to } })
       // An admin's "not spam here" holds for the chat, whatever its id.
       await this.spamSignatures.updateMany({ suppressedIn: from }, { $set: { 'suppressedIn.$': to } })
+      // Last, so that the settings never wait for a long member list.
+      for (const id of emptied) await this.adoptMembers(id, oldId)
       return 'moved'
     }
+  }
+
+  /** This chat's origin has been asked about; see `recoverMigration`. */
+  async markMigrationChecked(chatId: number): Promise<void> {
+    await this.groups.updateOne({ group_id: chatId }, { $set: { migrationCheckedAt: new Date() } })
   }
 
   /** Give one group's member rows to another, adding up those both have. */
   private async adoptMembers(from: unknown, to: unknown): Promise<void> {
     const rows = await this.groupMembers.find({ group: from }).toArray()
+    const both = new Set((await this.groupMembers
+      .find({ group: to, telegram_id: { $in: rows.map((r) => r['telegram_id']) } })
+      .toArray()).map((r) => r['telegram_id']))
+    await this.groupMembers.updateMany(
+      { group: from, telegram_id: { $nin: [...both] } }, { $set: { group: to } })
     for (const row of rows) {
+      if (!both.has(row['telegram_id'])) continue
       const stats = (row as { stats?: Record<string, unknown> }).stats ?? {}
       const inc: Record<string, number> = {}
       for (const key of ['messagesCount', 'textTotal', 'wordlessMessages', 'spamMessages']) {
         const value = stats[key]
         if (typeof value === 'number' && value !== 0) inc[`stats.${key}`] = value
       }
-      const added = await this.groupMembers.updateOne(
+      await this.groupMembers.updateOne(
         { group: to, telegram_id: row['telegram_id'] },
         { $set: { updatedAt: new Date() }, ...(Object.keys(inc).length > 0 ? { $inc: inc } : {}) }
       )
-      if (added.matchedCount > 0) await this.groupMembers.deleteOne({ _id: row['_id'] })
-      else await this.groupMembers.updateOne({ _id: row['_id'] }, { $set: { group: to } })
+      await this.groupMembers.deleteOne({ _id: row['_id'] })
     }
   }
 

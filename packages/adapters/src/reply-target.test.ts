@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { tl } from '@mtcute/node'
-import { forumTopicId, repliedMessageId } from './reply-target.js'
+import { ephemeralTopicId, forumTopicId, repliedMessageId } from './reply-target.js'
 
 const CHAT = -1000000000500
 const header = (over: Partial<tl.RawMessageReplyHeader>): tl.RawMessageReplyHeader =>
@@ -47,5 +47,13 @@ describe('forumTopicId', () => {
   it('is null outside a topic, a comment thread included', () => {
     expect(forumTopicId(header({ replyToMsgId: 10, replyToTopId: 7 }))).toBeNull()
     expect(forumTopicId(null)).toBeNull()
+  })
+})
+
+describe('ephemeralTopicId', () => {
+  it('is the thread in a forum and nothing elsewhere', () => {
+    expect(ephemeralTopicId({ isForum: true }, { topMsgId: 7 })).toBe(7)
+    expect(ephemeralTopicId({ isForum: true }, {})).toBeNull()
+    expect(ephemeralTopicId({ isForum: false }, { topMsgId: 7 })).toBeNull()
   })
 })

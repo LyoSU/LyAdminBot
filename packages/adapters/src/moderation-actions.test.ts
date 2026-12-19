@@ -53,6 +53,8 @@ describe('mute', () => {
     const args = calls[0]!.args as { restrictions: Record<string, boolean>; until: Date }
     expect(args.restrictions['sendMessages']).toBe(true)
     expect(args.restrictions['sendPlain']).toBe(true)
+    expect(args.restrictions['sendReactions']).toBe(true)
+    expect(args.restrictions['manageTopics']).toBe(true)
   })
 
   /**

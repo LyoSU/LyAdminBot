@@ -13,6 +13,7 @@ import { Chat, User } from '@mtcute/node'
 import type { tl } from '@mtcute/node'
 import type { AttachmentFileInfo, EditBaseline, MessageAttachmentInfo, MessageTelemetry, NormalizedMessage } from '@lyadmin/core'
 import { truncate } from '@lyadmin/core'
+import { getMarkedPeerId } from '@mtcute/node/utils.js'
 import { forumTopicId } from './reply-target.js'
 
 export interface NormalizeContext {
@@ -214,6 +215,32 @@ const byteCount = (v: unknown): number | null => {
   return Number.isFinite(n) && n >= 0 ? n : null
 }
 
+/**
+ * What a member wrote into a service line: an option added to somebody's poll,
+ * tasks added to a checklist, a topic's title. The chat reads all three, and
+ * until 2026-12-19 no layer did. Empty for every other service line.
+ */
+export const serviceTexts = (
+  raw: { _: string; action?: tl.TypeMessageAction }
+): string[] => {
+  const action = raw._ === 'messageService' ? raw.action : undefined
+  const texts = ((): string[] => {
+    switch (action?._) {
+      case 'messageActionPollAppendAnswer':
+        return [action.answer.text.text, linkCardUrl(action.answer._ === 'pollAnswer' ? action.answer.media : undefined)]
+      case 'messageActionTodoAppendTasks':
+        return action.list.map((item) => item.title.text)
+      case 'messageActionTopicCreate':
+        return action.titleMissing === true ? [] : [action.title]
+      case 'messageActionTopicEdit':
+        return [action.title ?? '']
+      default:
+        return []
+    }
+  })()
+  return texts.filter((t) => t.trim().length > 0)
+}
+
 /** The address of a link card, '' for any other media. */
 const linkCardUrl = (media: tl.TypeMessageMedia | undefined): string =>
   media?._ === 'messageMediaWebPage' && (media.webpage._ === 'webPage' || media.webpage._ === 'webPagePending')
@@ -221,7 +248,10 @@ const linkCardUrl = (media: tl.TypeMessageMedia | undefined): string =>
     : ''
 
 const mapMedia = (msg: Message): { attachments: MessageAttachmentInfo[]; extraText: string[]; previewUrl: string | null } => {
-  const raw = msg.raw._ === 'message' ? msg.raw.media : undefined
+  if (msg.raw._ === 'messageService') {
+    return { attachments: [], extraText: serviceTexts(msg.raw), previewUrl: null }
+  }
+  const raw = msg.raw.media
   if (!raw || raw._ === 'messageMediaEmpty') {
     return { attachments: [], extraText: [], previewUrl: null }
   }
@@ -264,7 +294,12 @@ const mapMedia = (msg: Message): { attachments: MessageAttachmentInfo[]; extraTe
         extraText: [raw.firstName, raw.lastName, raw.phoneNumber].filter((t) => t.length > 0),
         previewUrl: null
       }
-    case 'messageMediaPoll':
+    case 'messageMediaPoll': {
+      // An option somebody else added is theirs, and is judged as theirs off
+      // its own service line (`serviceTexts`). Read here it would convict the
+      // poll's author as soon as the poll came back as an edit.
+      const own = raw.poll.answers.filter((a) =>
+        a._ !== 'pollAnswer' || a.addedBy === undefined || getMarkedPeerId(a.addedBy) === msg.sender.id)
       // The question and the options are the whole content of a poll; a promo
       // poll ("Заробіток? / так / пиши @promo") used to arrive as empty text
       // and get waved through by the abstain gate. The quiz explanation and the
@@ -273,13 +308,14 @@ const mapMedia = (msg: Message): { attachments: MessageAttachmentInfo[]; extraTe
         attachments: one('poll'),
         extraText: [
           raw.poll.question.text,
-          ...raw.poll.answers.map((a) => a.text.text),
+          ...own.map((a) => a.text.text),
           raw.results.solution ?? '',
           ...[raw.attachedMedia, raw.results.solutionMedia,
-            ...raw.poll.answers.map((a) => (a._ === 'pollAnswer' ? a.media : undefined))].map(linkCardUrl)
+            ...own.map((a) => (a._ === 'pollAnswer' ? a.media : undefined))].map(linkCardUrl)
         ].filter((t) => t.length > 0),
         previewUrl: null
       }
+    }
     case 'messageMediaGeo':
     case 'messageMediaGeoLive':
       return { attachments: one('location'), extraText: [], previewUrl: null }
@@ -313,7 +349,11 @@ const mapMedia = (msg: Message): { attachments: MessageAttachmentInfo[]; extraTe
       // Checklist task titles are content a human reads — extract them.
       const todo = raw.todo
       const extraText: string[] = [todo.title.text]
-      for (const item of todo.list) extraText.push(item.title.text)
+      // A task does not say who added it. Once an open checklist has been
+      // edited its tasks may be anybody's, and each added one has already been
+      // judged off its own service line, so they are not read as the author's.
+      const mixed = todo.othersCanAppend === true && msg.raw.editDate !== undefined
+      if (!mixed) for (const item of todo.list) extraText.push(item.title.text)
       return { attachments: one('todo'), extraText, previewUrl: null }
     }
     case 'messageMediaWebPage': {

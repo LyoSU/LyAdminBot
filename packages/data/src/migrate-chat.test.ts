@@ -21,6 +21,8 @@ const put = (row: Row, path: string, value: unknown): void => {
 const matches = (row: Row, filter: Row): boolean => Object.entries(filter).every(([key, want]) => {
   const have = get(row, key)
   if (typeof want === 'object' && want !== null && '$exists' in want) return (have !== undefined) === want.$exists
+  if (typeof want === 'object' && want !== null && '$in' in want) return (want.$in as unknown[]).includes(have)
+  if (typeof want === 'object' && want !== null && '$nin' in want) return !(want.$nin as unknown[]).includes(have)
   return Array.isArray(have) ? have.includes(want) : have === want
 })
 

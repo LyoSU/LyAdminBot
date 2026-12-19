@@ -20,7 +20,7 @@ import type { ModerationActions } from './executor.js'
 import { moderationActionsOver } from './moderation-actions.js'
 import { createUpdateDedup, deliveryKey, ephemeralDeliveryKey } from './update-dedup.js'
 import { isContentEdit } from './edit-updates.js'
-import { repliedMessageId } from './reply-target.js'
+import { ephemeralTopicId, repliedMessageId } from './reply-target.js'
 import { joinEntryOf, type JoinEntryFacts } from './join-entry.js'
 import {
   botApiMediaKind, resendStoredMedia, sendMediaByFileId, type ResendResult
@@ -153,6 +153,8 @@ export interface EphemeralCommand {
   messageId: number
   /** The ordinary chat message the command replies to, if any. */
   replyToMessageId: number | null
+  /** The forum topic it was typed in; null in General and outside forums. */
+  topicId: number | null
 }
 
 const ALBUM_BUFFER_MS = 600
@@ -404,7 +406,8 @@ export class TelegramGateway {
       }
       const replyToMessageId = repliedMessageId(msg.replyTo, chat.id)
       const command: EphemeralCommand = {
-        chat, sender, text: msg.text, messageId: msg.id, replyToMessageId
+        chat, sender, text: msg.text, messageId: msg.id, replyToMessageId,
+        topicId: ephemeralTopicId(chat, msg.raw)
       }
       this.enqueue(chat.id, () => handler(command))
     })

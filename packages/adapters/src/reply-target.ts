@@ -29,3 +29,10 @@ export const forumTopicId = (header: tl.TypeMessageReplyHeader | null | undefine
   header?._ === 'messageReplyHeader' && header.forumTopic === true
     ? header.replyToTopId ?? header.replyToMsgId ?? null
     : null
+
+/**
+ * The same for an ephemeral message, which names its thread outright. Only in a
+ * forum: elsewhere the thread is a post's comments, not a topic.
+ */
+export const ephemeralTopicId = (chat: { isForum: boolean }, raw: { topMsgId?: number }): number | null =>
+  chat.isForum ? raw.topMsgId ?? null : null

@@ -27,7 +27,10 @@ const SILENCE_ALL = {
   sendMessages: true, sendMedia: true, sendStickers: true, sendGifs: true,
   sendGames: true, sendInline: true, embedLinks: true, sendPolls: true,
   sendPhotos: true, sendVideos: true, sendRoundvideos: true, sendAudios: true,
-  sendVoices: true, sendDocs: true, sendPlain: true
+  sendVoices: true, sendDocs: true, sendPlain: true,
+  // Added 2026-12-19: both reach the chat without a message. A reaction puts
+  // the account, name and avatar, under somebody's post; a topic has a title.
+  sendReactions: true, manageTopics: true
 } as const
 
 /**

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Long, Message, PeersIndex } from '@mtcute/node'
 import type { tl } from '@mtcute/node'
 import type { ChannelSenderFacts } from './normalize.js'
-import { EXTERNAL_QUOTE_MAX, editBaselineOf, normalizeMessage, shouldScanChannelSender } from './normalize.js'
+import { EXTERNAL_QUOTE_MAX, editBaselineOf, normalizeMessage, serviceTexts, shouldScanChannelSender } from './normalize.js'
 
 const long = (n: number): Long => Long.fromNumber(n)
 
@@ -858,5 +858,65 @@ describe('documentFileInfo — what the sender says a file is (2026-12-12)', () 
     expect(documentFileInfo(null)).toEqual({ name: null, mime: null, size: null })
     expect(documentFileInfo({ fileName: '', mimeType: 7, fileSize: -1 })).toEqual({ name: null, mime: null, size: null })
     expect(documentFileInfo({ fileSize: { toNumber: () => 42 } }).size).toBe(42)
+  })
+})
+
+describe('text inside service lines', () => {
+  const words = (text: string) => ({ _: 'textWithEntities' as const, text, entities: [] })
+  const service = (action: tl.TypeMessageAction): Message => new Message({
+    _: 'messageService', id: 11, peerId: { _: 'peerChannel', channelId: 123 },
+    fromId: { _: 'peerUser', userId: 42 }, date: 1_780_000_000,
+    replyTo: { _: 'messageReplyHeader', replyToMsgId: 10 }, action
+  }, makePeers())
+
+  it('is read as what its author wrote, and earns no reply trust', () => {
+    const n = normalizeMessage(service({
+      _: 'messageActionPollAppendAnswer',
+      answer: { _: 'pollAnswer', text: words('go to https://promo.example/a'), option: new Uint8Array([1]) }
+    }))
+    expect(n.text).toBe('go to https://promo.example/a')
+    expect(n.urls.map((u) => u.target)).toEqual(['https://promo.example/a'])
+    expect(n.replyTo).toBeNull()
+    expect(normalizeMessage(service({
+      _: 'messageActionTodoAppendTasks',
+      list: [{ _: 'todoItem', id: 1, title: words('one') }, { _: 'todoItem', id: 2, title: words('two') }]
+    })).text).toBe('one\ntwo')
+    expect(normalizeMessage(service({ _: 'messageActionTopicCreate', title: 'Topic', iconColor: 0 })).text).toBe('Topic')
+  })
+
+  it('is empty for lines nobody wrote', () => {
+    for (const action of [
+      { _: 'messageActionPinMessage' },
+      { _: 'messageActionTopicEdit', closed: true },
+      { _: 'messageActionTopicCreate', title: 'x', titleMissing: true, iconColor: 0 }
+    ] as tl.TypeMessageAction[]) expect(serviceTexts(service(action).raw)).toEqual([])
+  })
+
+  it('an option another member added is not the poll author\'s', () => {
+    const by = (userId: number, text: string) => ({
+      _: 'pollAnswer', text: words(text), option: new Uint8Array([userId]), addedBy: { _: 'peerUser', userId }
+    })
+    const n = normalizeMessage(makeMessage({
+      media: {
+        _: 'messageMediaPoll',
+        poll: { _: 'poll', id: long(1), question: words('Q?'), answers: [by(42, 'mine'), by(99, 'foreign')] },
+        results: { _: 'pollResults' }
+      } as unknown as tl.TypeMessageMedia
+    }))
+    expect(n.text).toContain('mine')
+    expect(n.text).not.toContain('foreign')
+  })
+
+  it('tasks of an open checklist count as the author\'s only until it is edited', () => {
+    const list = (othersCanAppend: boolean, editDate?: number) => normalizeMessage(makeMessage({
+      ...(editDate === undefined ? {} : { editDate }),
+      media: {
+        _: 'messageMediaToDo',
+        todo: { _: 'todoList', othersCanAppend, title: words('List'), list: [{ _: 'todoItem', id: 1, title: words('task') }] }
+      } as unknown as tl.TypeMessageMedia
+    })).text
+    expect(list(true)).toContain('task')
+    expect(list(false, 5)).toContain('task')
+    expect(list(true, 5)).toBe('List')
   })
 })
