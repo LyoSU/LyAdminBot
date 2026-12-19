@@ -419,6 +419,27 @@ describe('normalizeMessage — media', () => {
     expect(n.text).toContain('Так, пиши @promo_bot')
   })
 
+  it('reads a quiz explanation and the link cards of a poll and its options', () => {
+    const card = (url: string) => ({ _: 'messageMediaWebPage', webpage: { _: 'webPage', url } })
+    const n = normalizeMessage(makeMessage({
+      message: '',
+      media: {
+        _: 'messageMediaPoll',
+        poll: {
+          _: 'poll', id: 1n as never, question: { _: 'textWithEntities', text: 'Q?', entities: [] },
+          answers: [{
+            _: 'pollAnswer', text: { _: 'textWithEntities', text: 'A', entities: [] },
+            option: new Uint8Array([1]), media: card('https://option.example/x')
+          }]
+        },
+        results: { _: 'pollResults', solution: 'explained' },
+        attachedMedia: card('https://poll.example/y')
+      } as unknown as tl.TypeMessageMedia
+    }))
+    expect(n.text).toContain('explained')
+    expect(n.urls.map((u) => u.target).sort()).toEqual(['https://option.example/x', 'https://poll.example/y'])
+  })
+
   it('extracts the name and phone number of a contact card', () => {
     // A phone number reaching the chat with zero characters of message text.
     const msg = makeMessage({

@@ -20,6 +20,7 @@ import type { ModerationActions } from './executor.js'
 import { moderationActionsOver } from './moderation-actions.js'
 import { createUpdateDedup, deliveryKey, ephemeralDeliveryKey } from './update-dedup.js'
 import { isContentEdit } from './edit-updates.js'
+import { repliedMessageId } from './reply-target.js'
 import { joinEntryOf, type JoinEntryFacts } from './join-entry.js'
 import {
   botApiMediaKind, resendStoredMedia, sendMediaByFileId, type ResendResult
@@ -401,8 +402,7 @@ export class TelegramGateway {
         this.duplicateSink({ chatId: chat.id, messageId: msg.id, isEdit: false, total: this.duplicatesDropped })
         return
       }
-      const header = msg.replyTo
-      const replyToMessageId = header?._ === 'messageReplyHeader' ? header.replyToMsgId ?? null : null
+      const replyToMessageId = repliedMessageId(msg.replyTo, chat.id)
       const command: EphemeralCommand = {
         chat, sender, text: msg.text, messageId: msg.id, replyToMessageId
       }
@@ -544,9 +544,9 @@ export class TelegramGateway {
   /** Fetch the replied-to message (1 call, used by the enrichment budget). */
   async fetchRepliedMessage(msg: Message): Promise<Message | null> {
     const raw = msg.raw
-    if (raw._ !== 'message' || raw.replyTo?._ !== 'messageReplyHeader') return null
-    const replyId = raw.replyTo.replyToMsgId
-    if (!replyId) return null
+    if (raw._ !== 'message') return null
+    const replyId = repliedMessageId(raw.replyTo, msg.chat.id)
+    if (replyId === null) return null
     try {
       const messages = await this.tg.getMessages(msg.chat.id, [replyId])
       return messages[0] ?? null

@@ -33,6 +33,7 @@ import {
   type MediaCategory, type PipelinePorts, type Signal, type UserSnapshot, type Verdict, type VoteBallot
 } from '@lyadmin/core'
 import {
+  forumTopicId,
   TelegramGateway, applyVerdict, buildUserSnapshot, buildChannelSnapshot, withLiveFacts, normalizeMessage,
   editBaselineOf, classifyEditDelivery,
   fetchUserProfile, userHasProfilePhoto, downloadMessageImage, downloadAvatarBase64, downloadStoriesBase64, rawPhotoToBase64,
@@ -76,10 +77,11 @@ import { PrivateWelcomeGate } from './private-welcome-gate.js'
 import { joinerSource } from './join-action.js'
 import { LlmHealth } from './llm-health.js'
 import { refusesTheReceiver, telegramErrorName } from './telegram-error.js'
-import { channelReportRoute, reportPath, reportTellsNoRights, reportVoteRoute, rulesFirst } from './report-route.js'
+import { adminReportAnswer, channelReportRoute, reportPath, reportTellsNoRights, reportVoteRoute, rulesFirst } from './report-route.js'
 import { sendWithReplyFallback } from './reply-fallback.js'
 import { captchaLift, readMemberRestriction } from './captcha-lift.js'
 import { MemberFactsCache, adminNameIsPublic, isAnonymousAdminSender, type MemberFacts } from './member-facts.js'
+import { inTopic, topicParams } from './topic-scope.js'
 import { safeShieldLookup, shieldReason, shieldedActions, shieldedBallot } from './shield.js'
 import { JOIN_WINDOW_MS, JoinRateTracker } from './join-rate.js'
 import { FloodTracker } from './flood.js'
@@ -1553,6 +1555,7 @@ const MENTION_REJECTED = /ENTITY|MENTION|USER_INVALID|PEER_ID_INVALID/i
 const tgSendText = async (
   ...[peer, text, params]: Parameters<typeof gateway.tg.sendText>
 ): ReturnType<typeof gateway.tg.sendText> => {
+  params = { ...params, ...topicParams(peer, params) }
   try {
     return await gateway.tg.sendText(peer, text, params)
   } catch (err) {
@@ -3091,6 +3094,11 @@ const handleBanan = async (message: Message, chat: Chat, caller: User, arg: stri
      * 2026-08-07: the pose is the whole point, and the punishment was never it.
      */
     if (await isChatAdmin(chat.id, caller.id)) {
+      // Only admins get the pose, so posting it names an anonymous one.
+      if (!(await mayNameAdmin(chat.id, caller.id))) {
+        await dropCommand()
+        return
+      }
       await tgSendText(chat.id, viewHtml(locale.banan.show(userMention(caller.id, caller.displayName))))
         .catch(() => { /* non-fatal */ })
       return
@@ -3987,7 +3995,13 @@ const reportNamedAccount = async (message: Message, chat: Chat, reporter: Report
   }
   const facts = await chatMemberFacts(chat.id, target.id)
   if (facts.isAdmin) {
-    await answerAndClear(message, chat.id, locale.report.cantReportAdmin, 'report_refused')
+    const answer = await adminReportAnswer({
+      targetIsPublic: adminNameIsPublic(facts),
+      allowed: async () => quotaSpent || reportAllowed(chat.id, reporter.id),
+      // This path never says "no rights" about a member, so not here either.
+      blocked: async () => false
+    })
+    await answerAndClear(message, chat.id, locale.report[answer], 'report_refused')
     return
   }
   if (facts.isParticipant === false) {
@@ -4195,7 +4209,12 @@ const handleReport = async (message: Message, chat: Chat, reporter: Reporter, ar
     return
   }
   if (await isChatAdmin(chat.id, target.id)) {
-    await answerAndClear(message, chat.id, locale.report.cantReportAdmin, 'report_refused')
+    const answer = await adminReportAnswer({
+      targetIsPublic: await mayNameAdmin(chat.id, target.id),
+      allowed: () => reportAllowed(chat.id, reporter.id),
+      blocked: () => enforcementBlocked(chat.id)
+    })
+    await answerAndClear(message, chat.id, locale.report[answer], 'report_refused')
     return
   }
   if (!(await reportAllowed(chat.id, reporter.id))) {
@@ -6974,7 +6993,13 @@ const handleMemberJoin = async (chat: Chat, user: User, entry: JoinEntryFacts | 
   void screenJoiners(chat, [user], 0).catch(() => { /* best-effort */ })
 }
 
-const handleMessage = async ({ message, isEdit, albumSiblings }: IncomingMessage): Promise<void> => {
+const handleMessage = (incoming: IncomingMessage): Promise<void> => {
+  const { message } = incoming
+  return inTopic(message.chat.id, forumTopicId(message.raw.replyTo),
+    () => handleMessageHere(incoming))
+}
+
+const handleMessageHere = async ({ message, isEdit, albumSiblings }: IncomingMessage): Promise<void> => {
   const chat = message.chat
   if (!(chat instanceof Chat)) {
     // Private chat — only service commands live here (settings, /start).
@@ -7121,7 +7146,9 @@ const handleMessage = async ({ message, isEdit, albumSiblings }: IncomingMessage
      */
     if (bare('lang') && selfUsername) {
       const locale = await groupLocale(chat.id)
-      const view = await isChatAdmin(chat.id, userSender.id)
+      // The answer is public and differs by role, so an anonymous admin gets
+      // the member's one.
+      const view = await mayNameAdmin(chat.id, userSender.id)
         ? settingsDeepLink(locale, selfUsername, chat.id)
         : {
           text: locale.lang.openInPm,

@@ -13,6 +13,7 @@ import { Chat, User } from '@mtcute/node'
 import type { tl } from '@mtcute/node'
 import type { AttachmentFileInfo, EditBaseline, MessageAttachmentInfo, MessageTelemetry, NormalizedMessage } from '@lyadmin/core'
 import { truncate } from '@lyadmin/core'
+import { forumTopicId } from './reply-target.js'
 
 export interface NormalizeContext {
   isEdit?: boolean
@@ -213,6 +214,12 @@ const byteCount = (v: unknown): number | null => {
   return Number.isFinite(n) && n >= 0 ? n : null
 }
 
+/** The address of a link card, '' for any other media. */
+const linkCardUrl = (media: tl.TypeMessageMedia | undefined): string =>
+  media?._ === 'messageMediaWebPage' && (media.webpage._ === 'webPage' || media.webpage._ === 'webPagePending')
+    ? media.webpage.url ?? ''
+    : ''
+
 const mapMedia = (msg: Message): { attachments: MessageAttachmentInfo[]; extraText: string[]; previewUrl: string | null } => {
   const raw = msg.raw._ === 'message' ? msg.raw.media : undefined
   if (!raw || raw._ === 'messageMediaEmpty') {
@@ -260,12 +267,16 @@ const mapMedia = (msg: Message): { attachments: MessageAttachmentInfo[]; extraTe
     case 'messageMediaPoll':
       // The question and the options are the whole content of a poll; a promo
       // poll ("Заробіток? / так / пиши @promo") used to arrive as empty text
-      // and get waved through by the abstain gate.
+      // and get waved through by the abstain gate. The quiz explanation and the
+      // link cards a poll or an option may carry are read for the same reason.
       return {
         attachments: one('poll'),
         extraText: [
           raw.poll.question.text,
-          ...raw.poll.answers.map((a) => a.text.text)
+          ...raw.poll.answers.map((a) => a.text.text),
+          raw.results.solution ?? '',
+          ...[raw.attachedMedia, raw.results.solutionMedia,
+            ...raw.poll.answers.map((a) => (a._ === 'pollAnswer' ? a.media : undefined))].map(linkCardUrl)
         ].filter((t) => t.length > 0),
         previewUrl: null
       }
@@ -742,7 +753,9 @@ export const normalizeMessage = (msg: Message, ctx: NormalizeContext = {}): Norm
   return {
     chatId: msg.chat.id,
     messageId: msg.id,
-    threadId: rawReply && rawReply._ === 'messageReplyHeader' ? rawReply.replyToTopId ?? null : null,
+    threadId: rawReply && rawReply._ === 'messageReplyHeader'
+      ? rawReply.replyToTopId ?? forumTopicId(rawReply)
+      : null,
     date: raw?.date ?? Math.floor(msg.date.getTime() / 1000),
     isEdit,
     editDate: msg.editDate ? msg.editDate.getTime() : 0,

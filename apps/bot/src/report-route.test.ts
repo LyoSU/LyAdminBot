@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  channelReportRoute, isThreadRoot, reportPath, reportTellsNoRights, reportVoteRoute, rulesFirst
+  adminReportAnswer, channelReportRoute, isThreadRoot, reportPath, reportTellsNoRights, reportVoteRoute, rulesFirst
 } from './report-route.js'
 
 describe('channelReportRoute', () => {
@@ -103,5 +103,26 @@ describe('rulesFirst', () => {
     expect(rulesFirst('spam')).toBe(false)
     expect(rulesFirst('expired')).toBe(true)
     expect(rulesFirst('ham')).toBe(true)
+  })
+})
+
+describe('adminReportAnswer', () => {
+  const ask = (targetIsPublic: boolean, allowed = true, blocked = false) => adminReportAnswer({
+    targetIsPublic, allowed: async () => allowed, blocked: async () => blocked
+  })
+
+  it('says a public admin cannot be reported, without spending the quota', async () => {
+    let spent = 0
+    expect(await adminReportAnswer({
+      targetIsPublic: true, allowed: async () => { spent++; return true }, blocked: async () => false
+    })).toBe('cantReportAdmin')
+    expect(spent).toBe(0)
+  })
+
+  it('never reveals an anonymous admin, and answers as for a member', async () => {
+    expect(await ask(false)).toBe('accepted')
+    expect(await ask(false, false)).toBe('rateLimited')
+    expect(await ask(false, true, true)).toBe('noRights')
+    expect(await ask(false, false, true)).toBe('rateLimited')
   })
 })

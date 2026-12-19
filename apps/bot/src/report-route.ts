@@ -128,6 +128,29 @@ export const channelReportRoute = (p: {
   return p.reporterIsAdmin ? 'ban' : 'explain'
 }
 
+/**
+ * What a report about an admin is told.
+ *
+ * "Admins cannot be reported" states the target's role, and anybody may
+ * report anybody, so for an anonymous admin it was a way to test members one
+ * by one (2026-12-19). They get the answers a report about a member gets, in
+ * the same order, the quota included: an allowance that never runs out would
+ * tell them apart just as well. Nothing is done about the target either way.
+ */
+export type AdminReportAnswer = 'cantReportAdmin' | 'rateLimited' | 'noRights' | 'accepted'
+
+export const adminReportAnswer = async (p: {
+  /** `adminNameIsPublic` for the target. */
+  targetIsPublic: boolean
+  /** Spends the reporter's quota; asked only when the answer depends on it. */
+  allowed: () => Promise<boolean>
+  blocked: () => Promise<boolean>
+}): Promise<AdminReportAnswer> => {
+  if (p.targetIsPublic) return 'cantReportAdmin'
+  if (!(await p.allowed())) return 'rateLimited'
+  return await p.blocked() ? 'noRights' : 'accepted'
+}
+
 export interface RepliedShape {
   /** The channel post Telegram copied into the discussion group. */
   isAutomaticForward: boolean
