@@ -1529,6 +1529,76 @@ export class MongoStore {
   }
 
   /**
+   * Carry a chat's record over when Telegram gives the chat a new id (a basic
+   * group turned supergroup). Until 2026-12-19 nothing did: settings, trusted
+   * members and everybody's standing stayed under an id no update would name
+   * again, and the chat started over on the defaults.
+   *
+   * The document itself moves, so members, who hang off its `_id`, and the
+   * chat's age, which is read out of it, come along. Not carried: anything
+   * keyed by message id (decisions, votes, feedback), because the new chat
+   * numbers its messages from one and the old keys would collide.
+   *
+   * Messages in the new chat may be handled first and leave a row with no
+   * settings there. That row gives way. One with settings was set up by an
+   * admin and is never overwritten: `conflict`.
+   *
+   * Safe to call twice and from both sides at once; Telegram announces the
+   * move in both chats.
+   */
+  async migrateChat(from: number, to: number): Promise<'moved' | 'nothing' | 'conflict'> {
+    for (let attempt = 0; ; attempt += 1) {
+      const old = await this.groups.findOne({ group_id: from }, { projection: { _id: 1 } })
+      if (!old) return 'nothing'
+      const oldId = old['_id']
+      const shell = await this.groups.findOne({ group_id: to }, { projection: { _id: 1, settings: 1 } })
+      // The other announcement got here between the two reads.
+      if (shell && String(shell['_id']) === String(oldId)) return 'nothing'
+      if (shell) {
+        // The filter repeats the check: settings may have been saved since.
+        const gone = shell['settings'] === undefined &&
+          (await this.groups.deleteOne({ _id: shell['_id'], settings: { $exists: false } })).deletedCount === 1
+        if (!gone) {
+          if (attempt < 2 && shell['settings'] === undefined) continue
+          return 'conflict'
+        }
+        await this.adoptMembers(shell['_id'], oldId)
+      }
+      try {
+        const moved = await this.groups.updateOne({ _id: oldId, group_id: from }, { $set: { group_id: to } })
+        if (moved.matchedCount === 0) return 'nothing'
+      } catch (err) {
+        // Another message recreated the row first (`group_id` is unique).
+        if ((err as { code?: number }).code === 11000 && attempt < 2) continue
+        throw err
+      }
+      await this.warnings.updateMany({ chatId: from }, { $set: { chatId: to } })
+      // An admin's "not spam here" holds for the chat, whatever its id.
+      await this.spamSignatures.updateMany({ suppressedIn: from }, { $set: { 'suppressedIn.$': to } })
+      return 'moved'
+    }
+  }
+
+  /** Give one group's member rows to another, adding up those both have. */
+  private async adoptMembers(from: unknown, to: unknown): Promise<void> {
+    const rows = await this.groupMembers.find({ group: from }).toArray()
+    for (const row of rows) {
+      const stats = (row as { stats?: Record<string, unknown> }).stats ?? {}
+      const inc: Record<string, number> = {}
+      for (const key of ['messagesCount', 'textTotal', 'wordlessMessages', 'spamMessages']) {
+        const value = stats[key]
+        if (typeof value === 'number' && value !== 0) inc[`stats.${key}`] = value
+      }
+      const added = await this.groupMembers.updateOne(
+        { group: to, telegram_id: row['telegram_id'] },
+        { $set: { updatedAt: new Date() }, ...(Object.keys(inc).length > 0 ? { $inc: inc } : {}) }
+      )
+      if (added.matchedCount > 0) await this.groupMembers.deleteOne({ _id: row['_id'] })
+      else await this.groupMembers.updateOne({ _id: row['_id'] }, { $set: { group: to } })
+    }
+  }
+
+  /**
    * Per-chat member counters (v1 groupmembers shape). v1 stopped writing
    * these the moment it was switched off, so v2 must maintain them or
    * every user would look like a newcomer forever.

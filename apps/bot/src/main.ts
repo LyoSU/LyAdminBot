@@ -33,7 +33,7 @@ import {
   type MediaCategory, type PipelinePorts, type Signal, type UserSnapshot, type Verdict, type VoteBallot
 } from '@lyadmin/core'
 import {
-  forumTopicId,
+  chatMigrationOf, forumTopicId,
   TelegramGateway, applyVerdict, buildUserSnapshot, buildChannelSnapshot, withLiveFacts, normalizeMessage,
   editBaselineOf, classifyEditDelivery,
   fetchUserProfile, userHasProfilePhoto, downloadMessageImage, downloadAvatarBase64, downloadStoriesBase64, rawPhotoToBase64,
@@ -7016,6 +7016,19 @@ const handleMessageHere = async ({ message, isEdit, albumSiblings }: IncomingMes
   // Service messages (joins, leaves, pins…) never go through the spam
   // pipeline. Join service messages may trigger a welcome greeting.
   if (message.action) {
+    const migration = chatMigrationOf(message.raw, chat.id)
+    if (migration) {
+      // Awaited: the next message here must be judged by the chat's own settings.
+      const outcome = await store.migrateChat(migration.from, migration.to)
+        .catch((err: unknown) => {
+          log.error('chat_migration_failed', { ...migration, err: err instanceof Error ? err : String(err) })
+          return null
+        })
+      // The moved row still holds the old chat's identity; let it be noted anew.
+      chatIdentities.delete(migration.to)
+      if (outcome !== null) log.info('chat_migrated', { ...migration, outcome })
+      return
+    }
     const joiners = await extractJoiners(message)
     if (joiners.length > 0) {
       const rate = joinRate.note(chat.id, joiners.length, joiners.map((joiner) => joiner.id))
