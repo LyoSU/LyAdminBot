@@ -133,3 +133,40 @@ describe('2026-12-12 review: Telegram paths', () => {
     }
   })
 })
+
+describe('2026-12-22: folder, Mini App and tg: links', () => {
+  const kind = (url: string) => classifyUrl(url).kind
+
+  it('a chat-folder link is an invite', () => {
+    expect(kind('https://t.me/addlist/AbCdEf123456')).toBe('private_invite')
+    expect(kind('t.me/addlist/AbCdEf123456')).toBe('private_invite')
+    expect(sameDestination('t.me/addlist/AbCd', 't.me/addlist/abcd')).toBe(false)
+    // A name alone is an account, whatever it is called.
+    expect(kind('https://t.me/addlist')).toBe('telegram_internal')
+  })
+
+  it('a Mini App link is a bot deeplink', () => {
+    for (const url of ['https://t.me/somebot?startapp', 't.me/somebot?startapp=x', 't.me/somebot/app', 't.me/durov?startapp=1']) {
+      expect(kind(url), url).toBe('bot_deeplink')
+    }
+    // A channel whose name ends in "bot" still has numbered posts.
+    expect(kind('t.me/robot/123')).toBe('telegram_internal')
+  })
+
+  it('tg: links read like their t.me spelling', () => {
+    expect(kind('tg://join?invite=AbCdEf123456')).toBe('private_invite')
+    expect(kind('tg:join?invite=AbCdEf123456')).toBe('private_invite')
+    expect(kind('TG://addlist?slug=AbCdEf')).toBe('private_invite')
+    expect(kind('tg://resolve?domain=somebot&start=ref')).toBe('bot_deeplink')
+    expect(kind('tg://resolve?domain=somebot&appname=app')).toBe('bot_deeplink')
+    expect(kind('tg://resolve?domain=durov&post=12')).toBe('telegram_internal')
+    expect(kind('tg://resolve?phone=380671234567')).toBe('messenger_contact')
+    expect(sameDestination('t.me/+AbCdEf', 'tg://join?invite=AbCdEf')).toBe(true)
+  })
+
+  it('a tg: link that names no destination stays what it was', () => {
+    for (const url of ['tg://join', 'tg://join?invite=', 'tg://resolve?phone=12', 'tg://settings', 'tg:']) {
+      expect(kind(url), url).toBe('external')
+    }
+  })
+})

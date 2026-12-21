@@ -714,3 +714,27 @@ describe('extractMessageSignals — hostile input', () => {
     expect(names(makeMsg({ text: '   ' }))).not.toContain('internal_link_only')
   })
 })
+
+describe('2026-12-22: Greek as notation', () => {
+  const mixed = (text: string) =>
+    names(makeMsg({ text })).filter((n) => n === 'greek_homoglyph_word' || n === 'mixed_script_word')
+
+  it('formulas and units raise nothing', () => {
+    for (const text of ['який cosφ у двигуна?', 'постав резистор 10кΩ', 'конденсатор 10μФ', 'довжина кола 2πrh']) {
+      expect(mixed(text), text).toEqual([])
+    }
+  })
+
+  it('a formula first does not hide a disguise later', () => {
+    expect(mixed('cosφ та οплата щодня')).toEqual(['greek_homoglyph_word'])
+  })
+
+  it('a unit does not excuse a Latin letter in a Cyrillic word', () => {
+    expect(mixed('Зaрaбoтoк 10кΩ')).toEqual(['mixed_script_word'])
+    expect(mixed('мaкс.Ω мaксΩ')).toEqual(['mixed_script_word'])
+  })
+
+  it('a look-alike in a Latin word is an ordinary mixed word', () => {
+    expect(mixed('Free Bitcοin today')).toEqual(['mixed_script_word'])
+  })
+})

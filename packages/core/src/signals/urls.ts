@@ -8,8 +8,8 @@
  */
 
 export type UrlKind =
-  | 'private_invite'    // t.me/+HASH, t.me/joinchat/...
-  | 'bot_deeplink'      // t.me/xxxbot?start=payload
+  | 'private_invite'    // t.me/+HASH, t.me/joinchat/..., t.me/addlist/...
+  | 'bot_deeplink'      // t.me/xxxbot?start=payload, Mini App links
   | 'telegram_internal' // t.me/username, t.me/channel/123
   | 'shortener'         // bit.ly, tinyurl, ...
   | 'messenger_contact' // wa.me/..., viber deep links, t.me/+<phone>
@@ -87,7 +87,8 @@ const PHONE_PATH = /^\+\d{7,15}$/
 
 /** A private-invite path (leading slashes already stripped). */
 const isInvitePath = (path: string): boolean =>
-  (path.startsWith('+') && !PHONE_PATH.test(path)) || /^joinchat\//i.test(path)
+  // A folder link adds the reader to every chat in it, private ones included.
+  (path.startsWith('+') && !PHONE_PATH.test(path)) || /^(?:joinchat|addlist)\//i.test(path)
 
 const SHORTENER_HOSTS = new Set([
   'bit.ly', 'goo.gl', 'tinyurl.com', 't.co', 'cutt.ly', 'is.gd', 'rb.gy',
@@ -97,8 +98,35 @@ const SHORTENER_HOSTS = new Set([
 
 const MESSENGER_CONTACT_HOSTS = new Set(['wa.me', 'api.whatsapp.com', 'viber.click'])
 
+/**
+ * The `t.me` spelling of a `tg:` link, or null when it has none.
+ *
+ * Both open the same thing in every client, and until 2026-12-22 the second
+ * spelling was an ordinary website here: `tg://join` missed every reading an
+ * invite gets, and `tg://resolve` was charged as an outside link.
+ */
+const tgAsWeb = (raw: string): string | null => {
+  const match = /^tg:(?:\/\/)?([a-z]+)\/?\?(.*)$/is.exec(raw)
+  if (!match) return null
+  const params = new URLSearchParams(match[2])
+  const value = (name: string): string => encodeURIComponent(params.get(name) ?? '')
+  switch (match[1]!.toLowerCase()) {
+    case 'join': return value('invite') === '' ? null : `https://t.me/+${value('invite')}`
+    case 'addlist': return value('slug') === '' ? null : `https://t.me/addlist/${value('slug')}`
+    case 'resolve': {
+      const phone = (params.get('phone') ?? '').replace(/\D/g, '')
+      if (/^\d{7,15}$/.test(phone)) return `https://t.me/+${phone}`
+      if (value('domain') === '') return null
+      const app = value('appname')
+      return `https://t.me/${value('domain')}${app === '' ? '' : `/${app}`}?${match[2]}`
+    }
+    default: return null
+  }
+}
+
 /** Parse leniently: messages contain scheme-less and mixed-case URLs. */
-const parse = (raw: string): URL | null => {
+const parse = (typed: string): URL | null => {
+  const raw = tgAsWeb(typed) ?? typed
   const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`
   try {
     return new URL(candidate)
@@ -222,9 +250,12 @@ export const classifyUrl = (raw: string): ClassifiedUrl => {
     const path = url.pathname.replace(/^\/+/, '').replace(/\/+$/, '')
     if (PHONE_PATH.test(path)) return { kind: 'messenger_contact', host }
     if (isInvitePath(path)) return { kind: 'private_invite', host }
-    const firstSegment = path.split('/')[0] ?? ''
-    if (/bot$/i.test(firstSegment) && url.searchParams.has('start')) {
-      return { kind: 'bot_deeplink', host }
+    const [firstSegment = '', app = ''] = path.split('/')
+    // `startapp` opens a bot's Mini App and means nothing on any other account.
+    if (url.searchParams.has('startapp')) return { kind: 'bot_deeplink', host }
+    if (/bot$/i.test(firstSegment)) {
+      // `t.me/xxxbot/app` is a Mini App too; a number there is a channel post.
+      if (url.searchParams.has('start') || /^[a-z]\w*$/i.test(app)) return { kind: 'bot_deeplink', host }
     }
     return { kind: 'telegram_internal', host }
   }

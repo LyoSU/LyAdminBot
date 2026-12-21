@@ -58,6 +58,7 @@ import {
 } from './policy.js'
 import { burstBlob, burstSignals } from './signals/burst.js'
 import { shouldAbstain } from './text/abstain.js'
+import { namesSum } from './text/money.js'
 import { truncate } from './text/normalize.js'
 import { evidenceGrounding } from './text/evidence-grounding.js'
 import { isForeignScript } from './text/script.js'
@@ -205,6 +206,8 @@ const SESSION_EVAL_MIN_MESSAGES = 5
  */
 export const SHORT_WAVE_MIN_CHATS = 3
 export const SHORT_WAVE_MIN_ACCOUNTS = 2
+/** Below this the model's word on a bare sum of money only asks the chat. */
+export const NAMED_SUM_HOLD_BELOW = 0.9
 /**
  * Up to this many messages into a chat, a sender's unreadable message is worth
  * a classification ON ITS OWN rather than waiting for a pile.
@@ -1391,6 +1394,33 @@ const evaluateCapped = async (
   }
 
   /**
+   * The ceiling for a message read only because it names a sum of money.
+   *
+   * A handful of words is all the model had. Tried 2026-12-22 on the 16 texts
+   * the rule was measured on: it cleared 5, and of the 11 it called spam two or
+   * three read as ordinary news of a payment or a price, all but one of those
+   * below 0.9. So below that the message stays and the chat is asked, and above
+   * it the message goes and the chat is asked; nobody is muted on it. The sender
+   * who keeps posting meets `escalatePersistentAsk`, which reads `cappedFrom`.
+   *
+   * Lifted by a fact on the account's record or a copy seen elsewhere. Not by a
+   * new account, a new picture or a recent arrival: 15 of the 16 messages the
+   * model called spam carried one of those, and so does any newcomer.
+   */
+  let strangerNamesSum = false
+  const capNamedSum = (verdict: Verdict): Verdict => {
+    if (!strangerNamesSum || !isEnforcementAction(verdict.action)) return verdict
+    const spokenFor = verdict.signals.some((sig) => sig.name !== 'fresh_account' && HARD_VOICE_SIGNALS.has(sig.name))
+    if (spokenFor) return verdict
+    const action: VerdictAction = verdict.pSpam < NAMED_SUM_HOLD_BELOW ? 'observe' : 'delete'
+    if (action !== verdict.action) {
+      if (meta['cappedFrom'] === undefined) meta['cappedFrom'] = verdict.action
+      meta['cappedNamedSum'] = true
+    }
+    return { ...verdict, action, needsVote: input.policy.votingEnabled, requireCaptcha: false, banDurationSeconds: null }
+  }
+
+  /**
    * Leave the message up and only ask, in a chat whose people keep answering
    * that this kind of message belongs there — see `CHAT_RULED_REASON_CODES`.
    *
@@ -2364,10 +2394,24 @@ const evaluateCapped = async (
     if (repetition?.evidence) observed.repetition = repetition.evidence
   }
 
+  /**
+   * A stranger who opens with a sum of money, answering nobody.
+   *
+   * "Work, 6k" is a whole advert in ten characters. Measured 2026-12-22 over 14
+   * days of this gate: 28 such messages from people new to the chat, and in the
+   * ones that answered nobody offers of quick money outnumbered ordinary
+   * remarks (a fine, a price) about two to one. That split is why it decides
+   * nothing: like the wave above, it goes down the ladder to be read, and
+   * without a reader nothing is enforced.
+   */
+  strangerNamesSum = lowInformation && isStrangerHere(signals) &&
+    (input.message.replyTo === null || input.message.replyTo.isSelf === true) && namesSum(text)
+  if (strangerNamesSum) meta['strangerNamesSum'] = true
+
   // A message in an unfamiliar script is never "too little to judge": whatever
   // it says it says in full, and unlike a bare "@user" it is trivially readable
   // — by the LLM, if by nothing else here.
-  if (foreignScript === null && lowInformation && !repeatsItself && !shortWave) {
+  if (foreignScript === null && lowInformation && !repeatsItself && !shortWave && !strangerNamesSum) {
     // The full pile, always. A bare "@someone" as a first message is precisely
     // the noise this gate exists to stop asking the model about, so the
     // shortcut below must not reach in here.
@@ -2903,6 +2947,7 @@ const evaluateCapped = async (
     // nearly half of the campaign that motivated it would have walked out of
     // here as a score nobody read.
     shortWave ||
+    strangerNamesSum ||
     // Same reason: it left that gate to be read. An emoji under a foreign
     // channel post scores like any emoji from a newcomer, and what makes it a
     // question at all, the post shown above it, is something only the model is
@@ -2921,7 +2966,7 @@ const evaluateCapped = async (
    */
   const clearedAgo = input.enrichment.llmClearedAgoMs ?? null
   const nothingNewToRead = inGreyZone && !silencedByStanding && !decisive && !guestDelivery &&
-    foreignScript === null && !unreadPicture &&
+    foreignScript === null && !unreadPicture && !strangerNamesSum &&
     !somethingNewToRead(signals) &&
     clearedAgo !== null && clearedAgo >= 0 && clearedAgo <= LLM_CLEARANCE_TTL_MS
   if (nothingNewToRead) {
@@ -2981,7 +3026,7 @@ const evaluateCapped = async (
        *
        * `capUnearnedRemoval` is the wrong instrument here — see the session path.
        */
-      return stampLlmShadow(await holdOnChatRuling(floorNetworkFact(capLoneWord(capVouchedPromo(capContentOnReply(capSoleWitness(capImitableAct(finalize(
+      return stampLlmShadow(await holdOnChatRuling(floorNetworkFact(capNamedSum(capLoneWord(capVouchedPromo(capContentOnReply(capSoleWitness(capImitableAct(finalize(
         {
           pSpam: llmVerdict.pSpam,
           decidedBy: llmVerdict.cached ? 'llm_cached' : 'llm',
@@ -2990,7 +3035,7 @@ const evaluateCapped = async (
           reasonEvidence: llmVerdict.evidence
         },
         signals
-      )), scorePSpam)))), scorePSpam)), text)
+      )), scorePSpam))))), scorePSpam)), text)
     }
     llmNeededButUnavailable = true
   }
@@ -3021,7 +3066,7 @@ const evaluateCapped = async (
   // one). Its own signal is firsthand evidence and so counts as decisive, which
   // would let this guard pass a removal of "thanks!" on arithmetic alone — the
   // one thing the wave was let out of the low-information branch NOT to allow.
-  if ((!decisive || shortWave) && isEnforcementAction(verdict.action)) {
+  if ((!decisive || shortWave || strangerNamesSum) && isEnforcementAction(verdict.action)) {
     return {
       ...verdict,
       action: 'observe' as VerdictAction,

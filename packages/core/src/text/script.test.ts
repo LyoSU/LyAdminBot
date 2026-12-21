@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { blockedScriptShare, chatScriptProfile, confusableScriptMix, dominantScript, informativeLength } from './script.js'
+import { blockedScriptShare, chatScriptProfile, confusableScriptMix, greekRole, dominantScript, informativeLength } from './script.js'
 
 describe('dominantScript', () => {
   it('names the script the text is actually written in', () => {
@@ -155,5 +155,23 @@ describe('2026-12-12 review: digits are not letters', () => {
     expect(blockedScriptShare('२०२६', new Set(['devanagari'])).content).toBe(0)
     expect(blockedScriptShare('ok ٢٠٢٦', new Set(['arabic'])).share).toBe(0)
     expect(blockedScriptShare('नमस्ते दोस्तों', new Set(['devanagari'])).share).toBe(1)
+  })
+})
+
+describe('greekRole', () => {
+  it('a Greek or Coptic look-alike inside a Cyrillic word is a disguise', () => {
+    for (const word of ['οфлайн', 'пеρеїзд', 'Βиплати', 'Ηапиши', 'κандидатів', 'Ἕдина', 'чⲉⲣⲉз']) {
+      expect(greekRole(word), word).toBe('disguise')
+    }
+  })
+
+  it('a formula, a unit or a quantity is notation', () => {
+    for (const word of ['cosφ', 'sinα', 'tanθ', '10кΩ', '100мкΩ', '10μФ', '2πрад', '2πrh', 'λmax', 'Δтиску', 'ΔUмакс', 'кΩмм']) {
+      expect(greekRole(word), word).toBe('notation')
+    }
+  })
+
+  it('a look-alike inside a Latin word is ambiguous', () => {
+    for (const word of ['Βitcoin', 'Bitcοin', 'PΑYPAL']) expect(greekRole(word), word).toBe('ambiguous')
   })
 })

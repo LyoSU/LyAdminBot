@@ -72,6 +72,7 @@ const scriptOf = (ch: string): ScriptName | null => {
  * evasion — and those are precisely the messages the rest of the pipeline is
  * least able to read.
  */
+const COPTIC = /\p{Script=Coptic}/u
 const CONFUSABLE_SCRIPTS: readonly ScriptName[] = ['latin', 'cyrillic', 'greek']
 
 /**
@@ -89,15 +90,54 @@ const CONFUSABLE_SCRIPTS: readonly ScriptName[] = ['latin', 'cyrillic', 'greek']
  * Greek omicron, kappa and rho raised nothing at all) and missed every donor
  * outside those two ranges besides — Cyrillic Supplement, fullwidth and
  * extended Latin all sit past their ends.
+ *
+ * Coptic counts as Greek: it is Greek capitals redrawn, and nobody here writes
+ * it. An advert spelled with it 2026-12 was noticed for a single Greek delta.
  */
 export const confusableScriptMix = (word: string): ScriptName[] => {
   const seen = new Set<ScriptName>()
   for (const ch of word) {
-    const script = scriptOf(ch)
+    const script = COPTIC.test(ch) ? 'greek' : scriptOf(ch)
     if (script === null || !CONFUSABLE_SCRIPTS.includes(script)) continue
     seen.add(script)
   }
   return seen.size > 1 ? [...seen] : []
+}
+
+/**
+ * Greek letters that pass for a Cyrillic one. Ohm, delta, sigma, theta, lambda,
+ * mu and the like are absent because a reader does not take them for anything
+ * else: next to Cyrillic they are a unit or a variable (`10кΩ`, `Δтиску`).
+ */
+const GREEK_AS_CYRILLIC = /[ΑαΒβΓγΕεΗηΙιΚκΜΝνΟοΠπΡρΤτΥυΦφΧχϹϲͶͷ]/u
+/** Greek capitals drawn exactly like a Latin capital. */
+const GREEK_AS_LATIN_CAPITAL = /[ΑΒΕΖΗΙΚΜΝΟΡΤΥΧ]/u
+/** A Greek small letter that passes for a Latin one, with Latin on both sides. */
+const GREEK_INSIDE_LATIN = /\p{Script=Latin}[αγεικνορτυχϲ]+\p{Script=Latin}/u
+
+/**
+ * What the Greek letters are doing in a word that mixes alphabets.
+ *
+ *  - `disguise`: standing in for Cyrillic letters. 118 of the 120 hits that kept
+ *    their text in the 14 days to 2026-12-22; the other two named a member.
+ *  - `ambiguous`: could be read as Latin letters. Not seen in those 14 days, so
+ *    it is priced like any other mixed word, not like the class above.
+ *  - `notation`: a symbol (`cosφ`, `10кΩ`, `2πr`) or a decorated Latin
+ *    nickname. Until 2026-12-22 this counted as a disguise, at a weight that
+ *    removes a newcomer unread.
+ *
+ * A word that starts with a digit is a quantity with its unit (`10μФ`,
+ * `2πрад`), whatever its letters look like. Accents come off first: the same
+ * substitution was made with `Ἕ`.
+ */
+export const greekRole = (word: string): 'disguise' | 'ambiguous' | 'notation' => {
+  if (/^\p{Nd}/u.test(word)) return 'notation'
+  // Split accents off Greek only: Cyrillic й and ї must stay one letter.
+  const bare = word.replace(/\p{Script=Greek}/gu, (ch) => ch.normalize('NFD').replace(/\p{M}/gu, ''))
+  if (/\p{Script=Cyrillic}/u.test(bare)) {
+    return GREEK_AS_CYRILLIC.test(bare) || COPTIC.test(bare) ? 'disguise' : 'notation'
+  }
+  return GREEK_AS_LATIN_CAPITAL.test(bare) || GREEK_INSIDE_LATIN.test(bare) ? 'ambiguous' : 'notation'
 }
 
 /**

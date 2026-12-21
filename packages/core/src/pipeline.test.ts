@@ -3758,6 +3758,80 @@ describe('evaluateMessage — content-confirmation cap (2026-07-30 FP)', () => {
     })
   })
 
+  describe('a short message from a stranger that names a sum of money', () => {
+    const lure = { text: 'є робота, 6к' }
+    const reader = (pSpam: number) => {
+      const read: unknown[] = []
+      return { read, port: { classify: async (input: unknown) => {
+        read.push(input)
+        return { pSpam, reasonCode: pSpam > 0.5 ? 'job_scam' : 'legit_conversation', evidence: null }
+      } } }
+    }
+
+    it('is read by the classifier, which may clear it', async () => {
+      const { read, port } = reader(0.05)
+      const v = await evaluateMessage(makeInput({ msg: lure, user: newcomer }), { llm: port as never })
+      expect(read).toHaveLength(1)
+      expect(v.meta['strangerNamesSum']).toBe(true)
+      expect(v.action).toBe('none')
+    })
+
+    it('can be acted on once it has been read', async () => {
+      const v = await evaluateMessage(makeInput({ msg: lure, user: newcomer }), { llm: reader(0.97).port as never })
+      expect(v.decidedBy).toBe('llm')
+      // The message goes, the person stays, whatever the model would have done.
+      expect(v.action).toBe('delete')
+      expect(v.meta['cappedNamedSum']).toBe(true)
+    })
+
+    it('stays up, with the chat asked, when the model is less than sure', async () => {
+      const v = await evaluateMessage(
+        makeInput({ msg: lure, user: newcomer, policy: { votingEnabled: true } }), { llm: reader(0.86).port as never })
+      expect(v.action).toBe('observe')
+      expect(v.needsVote).toBe(true)
+      expect(v.meta['cappedFrom']).toBeDefined()
+    })
+
+    it('loses that protection when the account has a record', async () => {
+      const v = await evaluateMessage(
+        makeInput({ msg: lure, user: { ...newcomer, spamDetections: 3 } }), { llm: reader(0.97).port as never })
+      expect(v.meta['strangerNamesSum']).toBe(true)
+      expect(v.meta).not.toHaveProperty('cappedNamedSum')
+      expect(['mute', 'kick', 'ban']).toContain(v.action)
+    })
+
+    it('is read again after a clearance earlier the same day', async () => {
+      const { read, port } = reader(0.05)
+      await evaluateMessage(makeInput({
+        msg: lure, user: newcomer, enrichment: { llmClearedAgoMs: 60_000 }
+      }), { llm: port as never })
+      expect(read).toHaveLength(1)
+    })
+
+    it('is never enforced on when no reader answered, however loud the profile', async () => {
+      const loud = { enrichment: { bio: 'my channel t.me/+AAAAAAAAAAAAAAAA' }, policy: { votingEnabled: true } }
+      for (const llm of [undefined, { classify: async () => null }]) {
+        const v = await evaluateMessage(makeInput({ msg: lure, user: newcomer, ...loud }), llm ? { llm: llm as never } : {})
+        expect(v.meta['strangerNamesSum']).toBe(true)
+        expect(isEnforcementAction(v.action)).toBe(false)
+      }
+    })
+
+    it('stays too little to judge in a reply, from a known member, and without the sum', async () => {
+      const { read, port } = reader(0.97)
+      const known = { ...newcomer, messagesInChat: 60, messagesGlobal: 400 }
+      for (const input of [
+        makeInput({ msg: { ...lure, replyTo: { messageId: 1, userId: 5, ageMs: 1000 } as never }, user: newcomer }),
+        makeInput({ msg: lure, user: known }),
+        makeInput({ msg: { text: 'є робота' }, user: newcomer })
+      ]) {
+        const v = await evaluateMessage(input, { llm: port as never })
+        expect(v.meta).not.toHaveProperty('strangerNamesSum')
+      }
+      expect(read).toHaveLength(0)
+    })
+  })
+
   it('keeps the discount when the profile carries no charge', async () => {
     const v = await evaluateMessage(makeInput({
       msg: { text: '💗' },

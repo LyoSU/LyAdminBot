@@ -9,7 +9,7 @@
 import type { NormalizedMessage, Signal } from '../types.js'
 import { isEmojiOnly, stripInvisible, truncate } from '../text/normalize.js'
 import { foldConfusables } from '../text/confusables.js'
-import { confusableScriptMix } from '../text/script.js'
+import { confusableScriptMix, greekRole } from '../text/script.js'
 import { classifyUrl, sameDestination, withoutUrls } from './urls.js'
 import { extractFileSignals } from './file.js'
 
@@ -196,7 +196,12 @@ const firstMixedScriptWord = (text: string): { word: string; greek: boolean } | 
     if (word.length < 4) continue
     const mix = confusableScriptMix(word)
     if (mix.length === 0) continue
-    if (mix.includes('greek')) return { word, greek: true }
+    if (mix.includes('greek')) {
+      const role = greekRole(word)
+      if (role === 'disguise') return { word, greek: true }
+      // A symbol explains the Greek, not a Latin letter sitting in Cyrillic.
+      if (role === 'notation' && mix.length === 2) continue
+    }
     first ??= { word, greek: false }
   }
   return first
