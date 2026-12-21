@@ -242,7 +242,10 @@ export const en: Locale = {
     arrival_look: 'a silent newcomer whose profile looks like a spam network',
     arrived_with_spammer: 'joined alongside a spammer, with a similar profile — banned by an admin',
     arrived_with_spammer_auto: 'joined alongside a spammer, with a similar profile — banned by the bot',
-    admin_arrival_ban: 'banned by an admin from the newcomers list'
+    admin_arrival_ban: 'banned by an admin from the newcomers list',
+    csam_hash_match: 'an image matched a database of known child sexual abuse material',
+    csam_moderation_minors: 'sexual content involving minors',
+    llm_refused: 'the automatic check refused to judge this message, so the chat decides'
   },
   reasonFallback: 'suspicious activity',
 

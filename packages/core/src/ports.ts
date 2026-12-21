@@ -104,6 +104,40 @@ export interface ModerationPort {
   check(text: string, photoBase64: string | null): Promise<ModerationResult | null>
 }
 
+/**
+ * What a child-safety hash list said about one image.
+ *
+ * `blocked` is the only field a decision may read: the adapter owns which of
+ * its provider's classifications are grounds for removal, so the pipeline never
+ * has to learn a vendor's vocabulary to act on it. The rest is for the log.
+ */
+export interface ChildSafetyScan {
+  blocked: boolean
+  /** The provider's own label, e.g. `csam`, `no-known-match`. Never image data. */
+  classification: string
+  /** `exact` or `near` (perceptual) when something matched, else null. */
+  matchType: 'exact' | 'near' | null
+}
+
+/**
+ * Hash matching against KNOWN child sexual abuse material, run on every image
+ * before any model may see it.
+ *
+ * Exists because of 2026-12-21 18:51:31 UTC: a sticker thumbnail that
+ * omni-moderation had scored `sexual` 0.97 was still sent to the classifier,
+ * the model's provider detected CSAM in the request, and the report was filed
+ * against the account that owns the API key. Every image the classifier sees is
+ * sent from that one personal account, so an image is shown to a model only
+ * after this port has cleared it — see `askModel` in the pipeline.
+ *
+ * Null means "no answer" (timeout, outage, quota) and is read as NOT cleared:
+ * the message is then judged without its picture, never with an unchecked one.
+ * Throwing is equivalent and preferred for diagnosis — `safe()` records it.
+ */
+export interface ChildSafetyPort {
+  scan(imageBase64: string): Promise<ChildSafetyScan | null>
+}
+
 export interface LlmVerdict {
   pSpam: number
   /** Stable reason code (NOT free-form model text). */
@@ -149,7 +183,37 @@ export interface LlmVerdict {
    * Cheap to keep honest: it is a constant per process, computed once.
    */
   promptId?: string
+  /**
+   * OpenRouter's generation id (`id` of the chat/completions response) for a
+   * live answer; absent on a cache hit, which made no request.
+   *
+   * The one handle by which a request can be found again afterwards — in
+   * OpenRouter's activity log, through `GET /generation?id=`, or in a provider's
+   * report about it. 2026-12-21 a request was reported by the provider and the
+   * verdict row had nothing that tied it to the request in question.
+   */
+  generationId?: string
 }
+
+/**
+ * The model declined to answer (`finish_reason: content_filter`, a `refusal`
+ * on the message, or the provider's own content block).
+ *
+ * Not a verdict and not an outage, so it is neither `LlmVerdict` nor `null`.
+ * A refusal says something about the CONTENT — a model shown an ordinary advert
+ * answers it — so the message must not pass as clean the way an unanswered one
+ * ends up doing. And the same content is not sent again: the port remembers it
+ * (see `OpenRouterLlmPort`), because a provider that refused once and is asked
+ * the same thing repeatedly has been asked repeatedly.
+ */
+export interface LlmRefusal {
+  refused: true
+  model?: string
+  generationId?: string
+}
+
+export const isLlmRefusal = (answer: LlmVerdict | LlmRefusal | null): answer is LlmRefusal =>
+  answer !== null && 'refused' in answer && answer.refused === true
 
 /**
  * One classifier, one call per message.
@@ -195,10 +259,28 @@ export interface MessageObservations {
    * stage: copies, chats, distinct accounts, inside its window.
    */
   repetition?: string
+  /**
+   * The pipeline's permission to attach the message image. Absent or false and
+   * the port MUST NOT send it, whatever `enrichment.photoBase64` holds.
+   *
+   * Deny by default on purpose. The pipeline strips an uncleared image before
+   * calling, and this is the second lock: a call site added later that forgets
+   * the gate sends no picture, rather than an unchecked one from the owner's
+   * account. See `ChildSafetyPort`.
+   */
+  imageCleared?: boolean
+  /**
+   * An image was attached and is deliberately NOT shown, and why — so the model
+   * is told there was a picture instead of reading "(no text)" as an empty
+   * message. `explicit`: moderation rated it sexually explicit, or flagged the
+   * message for sexual content involving minors; `unchecked`: the child-safety
+   * check could not clear it.
+   */
+  imageWithheld?: 'explicit' | 'unchecked'
 }
 
 export interface LlmPort {
-  classify(input: EvaluationInput, observed?: MessageObservations): Promise<LlmVerdict | null>
+  classify(input: EvaluationInput, observed?: MessageObservations): Promise<LlmVerdict | LlmRefusal | null>
 }
 
 export interface SessionWindow {
@@ -331,6 +413,7 @@ export interface PipelinePorts {
   velocity?: VelocityPort
   vectors?: VectorPort
   moderation?: ModerationPort
+  childSafety?: ChildSafetyPort
   llm?: LlmPort
   session?: SessionPort
   burst?: BurstPort

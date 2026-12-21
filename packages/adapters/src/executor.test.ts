@@ -201,6 +201,16 @@ describe('applyVerdict', () => {
     expect(actions.calls).toEqual(['delete'])
   })
 
+  it('trust is no pass from a child-safety removal, and the ban is permanent (2026-12-21)', async () => {
+    const actions = makeActions()
+    const result = await applyVerdict(
+      makeVerdict({ action: 'ban', pSpam: 1, decidedBy: 'deterministic', reasonCode: 'csam_hash_match', banDurationSeconds: null }),
+      target, { ...noGuards, senderIsTrusted: true }, actions)
+    expect(result.applied).toBe(true)
+    expect(actions.calls).toEqual(['delete', 'ban'])
+    expect(actions.ban).toHaveBeenCalledWith(target.chatId, target.userId, null)
+  })
+
   it('admins stay above the house rules', async () => {
     const actions = makeActions()
     const result = await applyVerdict(

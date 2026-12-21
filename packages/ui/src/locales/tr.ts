@@ -238,7 +238,10 @@ export const tr: Locale = {
     arrival_look: 'sessiz yeni üyenin profili bir spam ağına benziyor',
     arrived_with_spammer: 'bir spamcıyla birlikte katıldı ve ona benziyor — yönetici yasakladı',
     arrived_with_spammer_auto: 'bir spamcıyla birlikte katıldı ve ona benziyor — bot yasakladı',
-    admin_arrival_ban: 'yönetici yeni üyeler listesinden yasakladı'
+    admin_arrival_ban: 'yönetici yeni üyeler listesinden yasakladı',
+    csam_hash_match: 'görsel, bilinen çocuk istismarı materyali veritabanıyla eşleşti',
+    csam_moderation_minors: 'reşit olmayanları içeren cinsel içerik',
+    llm_refused: 'otomatik kontrol bu mesajı değerlendirmeyi reddetti, karar sohbetin'
   },
   reasonFallback: 'şüpheli etkinlik',
 

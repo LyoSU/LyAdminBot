@@ -16,7 +16,9 @@
  */
 import { classifyUrl } from './signals/urls.js'
 import type { EvaluationInput, Signal, Verdict, VerdictAction, DecidedBy } from './types.js'
-import type { BurstEntry, LlmVerdict, MessageObservations, PipelinePorts } from './ports.js'
+import type { BurstEntry, LlmRefusal, LlmVerdict, MessageObservations, ModerationResult, PipelinePorts } from './ports.js'
+import { isLlmRefusal } from './ports.js'
+import { CSAM_HASH_MATCH, CSAM_MODERATION_MINORS, isChildSafetyVerdict, moderationImageGate } from './child-safety.js'
 import { extractMessageSignals } from './signals/message.js'
 import {
   extractUserSignals, tenureDays, hasHardAccountVerdict, isStaleExternalBan, avatarFreshAtArrival,
@@ -743,7 +745,9 @@ const evaluateCapped = async (
     // Never over an admin's own rule: a chat filter or a custom DENY is the
     // chat's decision about the message, not the classifier's guess about it,
     // and binds every sender but admins (see stage 0).
-    const adminsOwnRule = draft.decidedBy === 'chat_filter' || draft.decidedBy === 'custom_rule'
+    const adminsOwnRule = draft.decidedBy === 'chat_filter' || draft.decidedBy === 'custom_rule' ||
+      // Nor over a child-safety removal: a bot's standing says it does not spam.
+      isChildSafetyVerdict(draft)
     const heldOnBotStanding = guestBotHadStanding() && isEnforcementAction(asked.action) &&
       !adminsOwnRule && !mayRemoveSender(signals)
     if (heldOnBotStanding) {
@@ -1474,6 +1478,116 @@ const evaluateCapped = async (
     )
 
   const text = input.message.text ?? ''
+
+  /**
+   * One moderation answer per run. The child-safety gate below needs it before
+   * any stage may return, and stage 5 reads the same answer as a spam signal —
+   * asking twice would be two calls with one picture for nothing.
+   */
+  let moderationAnswer: Promise<ModerationResult | null> | null = null
+  const moderationOnce = (): Promise<ModerationResult | null> => {
+    moderationAnswer ??= safe('moderation', () => ports.moderation!.check(text, input.enrichment.photoBase64))
+    return moderationAnswer
+  }
+
+  // ── child safety: before every rule, and before any model sees the picture ──
+  //
+  // See `child-safety.ts` for the incident this exists for. Before the chat's
+  // own filters and even its admins' ALLOW rules: a hash match is a third
+  // party's verdict on the exact file, and no house rule is a permission to
+  // post it. Only a downloaded picture is looked at — the composition root
+  // fetches one for newish senders, the same population that ever reached the
+  // model with one.
+  //
+  // `modelImage` is what every model call below gets: `cleared` sends the
+  // picture, anything else sends the words alone plus a note that a picture was
+  // there. It is decided here, once, so that no call site can disagree.
+  let modelImage: 'none' | 'cleared' | 'explicit' | 'unchecked' = 'none'
+  if (input.enrichment.photoBase64 !== null) {
+    const photo = input.enrichment.photoBase64
+    const [scan, moderation] = await Promise.all([
+      ports.childSafety ? safe('child_safety', () => ports.childSafety!.scan(photo)) : Promise.resolve(null),
+      ports.moderation ? moderationOnce() : Promise.resolve(null)
+    ])
+    if (ports.childSafety) meta['childSafety'] = scan === null ? 'unavailable' : scan.classification
+    const gate = moderationImageGate(moderation)
+    if (gate.evidence !== null) meta['imageGate'] = gate.evidence
+
+    // Permanent and unconditional: `banDurationSeconds: null` is how this
+    // codebase spells a permanent ban (`PolicyDecision`), and the policy ladder
+    // is bypassed on purpose — trust, standing and the ban shield are all
+    // opinions about whether somebody spams, which is not the question here.
+    // No vote: there is nothing for a chat to weigh, and a ballot would put
+    // the message in front of more people. No signals and no evidence quote,
+    // so nothing about the content reaches the "Why?" card or the store.
+    const childSafetyBan = (reasonCode: string, ruleId: string): Verdict => finalize(
+      { pSpam: 1, decidedBy: 'deterministic', ruleId, reasonCode, reasonEvidence: null },
+      [],
+      { action: 'ban', needsVote: false, banDurationSeconds: null }
+    )
+    if (scan?.blocked === true) {
+      meta['childSafetyMatch'] = scan.matchType ?? 'unknown'
+      return childSafetyBan(CSAM_HASH_MATCH, `child_safety:${scan.classification}`)
+    }
+    if (gate.ban) return childSafetyBan(CSAM_MODERATION_MINORS, 'child_safety:moderation_minors')
+
+    // Fail closed for the PICTURE, never for the message: a configured hash
+    // list that did not answer clears nothing, and with no list configured
+    // the moderation answer is the only look anybody took — when that is
+    // missing too, nothing has looked at all.
+    const looked = ports.childSafety ? scan !== null : moderation !== null
+    modelImage = gate.withhold !== null ? 'explicit' : looked ? 'cleared' : 'unchecked'
+    if (modelImage !== 'cleared') meta['imageWithheld'] = modelImage
+  }
+
+  /**
+   * The only door to the classifier. Every call goes through here so that the
+   * picture decision above is applied in one place: an uncleared picture is
+   * removed from the input itself, and the port is told separately whether it
+   * may attach one (`MessageObservations.imageCleared`, deny by default), so a
+   * future call site that bypasses this sends words, not an unchecked image.
+   */
+  const askModel = (
+    label: string, messageText: string | null, observations?: MessageObservations
+  ): Promise<LlmVerdict | LlmRefusal | null> => {
+    const base: EvaluationInput = messageText === null
+      ? input
+      : { ...input, message: { ...input.message, text: messageText } }
+    const shown: EvaluationInput = modelImage === 'cleared'
+      ? base
+      : { ...base, enrichment: { ...base.enrichment, photoBase64: null } }
+    const told: MessageObservations = {
+      ...observations,
+      ...(modelImage === 'cleared' ? { imageCleared: true } : {}),
+      ...(modelImage === 'explicit' || modelImage === 'unchecked' ? { imageWithheld: modelImage } : {})
+    }
+    return safe(label, () => ports.llm!.classify(shown, told))
+  }
+
+  /** Record what the model call left behind — identity of the request, or that it refused. */
+  const stampModelAnswer = (answer: LlmVerdict | LlmRefusal): void => {
+    if (answer.generationId !== undefined) meta['llmGenerationId'] = answer.generationId
+    if (answer.model !== undefined) meta['llmModel'] = answer.model
+    if (isLlmRefusal(answer)) meta['llmRefused'] = true
+  }
+
+  /**
+   * The model refused. Treated as the pipeline treats an uncertain message —
+   * the chat is asked — and never as clean: a model shown an ordinary advert
+   * answers it, so a refusal is a statement about the content. When the model
+   * was shown the picture the message is also taken down while the chat
+   * decides, since what it may have refused is the picture; the person stays.
+   */
+  const refusedVerdict = (signals: Signal[], pSpam: number): Verdict => finalize(
+    { pSpam, decidedBy: 'llm', ruleId: null, reasonCode: 'llm_refused', reasonEvidence: null },
+    signals,
+    {
+      action: modelImage === 'cleared' ? 'delete' : 'observe',
+      needsVote: input.policy.votingEnabled,
+      banDurationSeconds: null
+    }
+  )
+
   const allowedByAdmin = input.policy.customRules.some((raw) => {
     const rule = parseCustomRule(raw)
     return rule !== null && rule.kind === 'allow' && customRuleMatches(text, rule.pattern)
@@ -1965,11 +2079,17 @@ const evaluateCapped = async (
     {
       // The accumulated window may read as spam even when each line alone
       // is unclassifiable ("пиши мені" / "в особисті" / "заробіток" …).
-      const sessionInput: EvaluationInput = {
-        ...input,
-        message: { ...input.message, text: window.combinedText }
+      const answer = await askModel('llm_session', window.combinedText)
+      if (answer) stampModelAnswer(answer)
+      if (isLlmRefusal(answer)) {
+        // Spent like a judged pile: the same text is not put to the model again.
+        await ports.session!.reset(input.message.chatId, input.user.id)
+          .catch(() => { /* best-effort: worst case is one extra evaluation */ })
+        meta['judgedText'] = window.combinedText
+        meta['judgedCount'] = window.count
+        return refusedVerdict(signals, 0.5)
       }
-      const llmVerdict = await safe('llm_session', () => ports.llm!.classify(sessionInput))
+      const llmVerdict = answer
 
       if (llmVerdict) {
         // A judged batch is spent. Without this the window — which saturates at
@@ -2055,11 +2175,18 @@ const evaluateCapped = async (
     if (!ports.burst || !ports.llm) return null
     const blob = burstBlob(entries, text)
     if (!blob) return null
-    const llmVerdict = await safe('llm_burst', () => ports.llm!.classify({
-      ...input,
-      message: { ...input.message, text: blob.text }
-    }))
-    if (!llmVerdict) return null
+    const answer = await askModel('llm_burst', blob.text)
+    if (!answer) return null
+    stampModelAnswer(answer)
+    if (isLlmRefusal(answer)) {
+      // Spent, as below: a refused run is not re-sent with the next message.
+      await ports.burst.reset(input.message.chatId, input.user.id)
+        .catch(() => { /* best-effort: worst case is one extra evaluation */ })
+      meta['judgedText'] = truncate(blob.text, 1000)
+      meta['judgedCount'] = blob.count
+      return refusedVerdict(signals, 0.5)
+    }
+    const llmVerdict = answer
     // A judged window is spent — the same rule as the session pile, for the same
     // reason: without it the next message re-rolls substantially the same blob,
     // and any one roll enforces.
@@ -2605,8 +2732,7 @@ const evaluateCapped = async (
   }
 
   if (ports.moderation) {
-    const moderation = await safe('moderation', () =>
-      ports.moderation!.check(text, input.enrichment.photoBase64))
+    const moderation = await moderationOnce()
     const contentHit = spamModerationHit(moderation)
     if (contentHit !== null) {
       signals.push({ name: 'moderation_flagged', evidence: contentHit })
@@ -2747,6 +2873,7 @@ const evaluateCapped = async (
     // told about (2026-12-17).
     showsForeignPost
   let llmNeededButUnavailable = false
+  let llmRefused = false
 
   /**
    * Nothing new to read: the model cleared this sender here within the day,
@@ -2773,7 +2900,14 @@ const evaluateCapped = async (
   }
 
   if (needsLlm && ports.llm) {
-    const llmVerdict: LlmVerdict | null = await safe('llm', () => ports.llm!.classify(input, observed))
+    const answer = await askModel('llm', null, observed)
+    if (answer) stampModelAnswer(answer)
+    // A refusal goes down the unavailable path — the score decides whatever it
+    // can decide on its own, the guards below still hold — except that where
+    // that path would let the message through it is not let through: see the
+    // fail-safe at the end of stage 7.
+    if (isLlmRefusal(answer)) llmRefused = true
+    const llmVerdict: LlmVerdict | null = isLlmRefusal(answer) ? null : answer
 
     if (llmVerdict) {
       // Recorded whether or not it was a hit: a hit alone proves nothing, and it
@@ -2896,6 +3030,7 @@ const evaluateCapped = async (
   // and until 2026-12-12 that case slipped past this check.
   const passesSilently = verdict.action === 'none' ||
     (verdict.action === 'observe' && !verdict.needsVote)
+  if (llmRefused && passesSilently) return refusedVerdict(signals, scorePSpam)
   if (llmNeededButUnavailable && passesSilently) {
     return {
       ...verdict,
