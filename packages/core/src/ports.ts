@@ -272,11 +272,11 @@ export interface MessageObservations {
   /**
    * An image was attached and is deliberately NOT shown, and why — so the model
    * is told there was a picture instead of reading "(no text)" as an empty
-   * message. `explicit`: moderation rated it sexually explicit, or flagged the
-   * message for sexual content involving minors; `unchecked`: the child-safety
-   * check could not clear it.
+   * message. `explicit`: moderation rated it sexually explicit; `minors`: it read
+   * the CAPTION as sexual content involving minors, which says nothing about the
+   * picture; `unchecked`: a check that should have looked did not answer.
    */
-  imageWithheld?: 'explicit' | 'unchecked'
+  imageWithheld?: 'explicit' | 'minors' | 'unchecked'
 }
 
 export interface LlmPort {

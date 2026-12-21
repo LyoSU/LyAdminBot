@@ -211,6 +211,15 @@ describe('applyVerdict', () => {
     expect(actions.ban).toHaveBeenCalledWith(target.chatId, target.userId, null)
   })
 
+  it('trust does shield from a held caption: that one is our reading of the words', async () => {
+    const actions = makeActions()
+    const result = await applyVerdict(
+      makeVerdict({ action: 'mute', decidedBy: 'deterministic', reasonCode: 'csam_moderation_minors', banDurationSeconds: 86_400 }),
+      target, { ...noGuards, senderIsTrusted: true }, actions)
+    expect(result.skippedReason).toBe('senderIsTrusted')
+    expect(actions.calls).toEqual([])
+  })
+
   it('admins stay above the house rules', async () => {
     const actions = makeActions()
     const result = await applyVerdict(

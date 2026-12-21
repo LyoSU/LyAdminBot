@@ -94,6 +94,21 @@ describe('OpenRouterLlmPort — the picture needs the pipeline\'s clearance', ()
     expect(cacheKeyFor('m', input, { imageWithheld: 'unchecked' }))
       .not.toBe(cacheKeyFor('m', input, { imageWithheld: 'explicit' }))
   })
+
+  it('two withheld pictures with no words between them never share an answer', () => {
+    const wordless = (fileUniqueId: string | null) => cacheKeyFor('m', makeInput({
+      msg: { text: '', attachments: [{ kind: 'sticker', fileUniqueId }] }, enrichment: { photoBase64: null }
+    }), { imageWithheld: 'explicit' })
+    expect(wordless('a')).not.toBe(wordless('b'))
+    expect(wordless('a')).toBe(wordless('a'))
+    expect(wordless(null)).toBeNull()
+  })
+
+  it('a flagged caption is described as a filter\'s reaction to the topic, not as a fact about the picture', () => {
+    const text = buildUserContent(makeInput({ enrichment: { photoBase64: null } }), 'f', { imageWithheld: 'minors' })
+    expect(text).toContain('reacts to the topic')
+    expect(text).not.toContain('rated it sexually explicit')
+  })
 })
 
 describe('OpenRouterLlmPort — identities on the request', () => {

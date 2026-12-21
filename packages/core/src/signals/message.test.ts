@@ -679,3 +679,38 @@ describe('2026-12-12: sample_offer', () => {
     }))
   })
 })
+
+describe('extractMessageSignals — hostile input', () => {
+  /**
+   * Every message in every chat passes through here on one thread, so a text
+   * that is slow to read is an outage. Each unit is repeated to Telegram's
+   * length limit and closed with something that makes a near-match fail, which
+   * is the shape that sends a backtracking expression exponential.
+   */
+  const UNITS = [
+    't.me/a', 'https://t.me/a', 'telegram.me/', 't.me/a ', '1 ', '12-', '+1(', '1.000 ', '#a', '$AB',
+    'a\u2060', 'a\u200b', 'aа', 'αa', '@a', 'a.', 'www.', '/', ' ', '\n', '👍', '\u200d', 'a', '1'
+  ]
+  const TAILS = ['', ' ', '!', ' x', '\u0000']
+
+  it('reads the worst text of full length quickly', () => {
+    for (const unit of UNITS) {
+      for (const tail of TAILS) {
+        for (const length of [160, 4096]) {
+          const text = unit.repeat(Math.ceil(length / unit.length)).slice(0, length - tail.length) + tail
+          const started = performance.now()
+          extractMessageSignals(makeMsg({ text }))
+          // Generous for a loaded machine; the defect took seconds at 152 characters.
+          expect(performance.now() - started, JSON.stringify([unit, tail, length])).toBeLessThan(500)
+        }
+      }
+    }
+  }, 60_000)
+
+  it('still tells a message of links from a message with links', () => {
+    expect(names(makeMsg({ text: ' t.me/one\nhttps://telegram.me/two ' }))).toContain('internal_link_only')
+    expect(names(makeMsg({ text: 't.me/one hello' }))).not.toContain('internal_link_only')
+    expect(names(makeMsg({ text: 't.me/' }))).not.toContain('internal_link_only')
+    expect(names(makeMsg({ text: '   ' }))).not.toContain('internal_link_only')
+  })
+})

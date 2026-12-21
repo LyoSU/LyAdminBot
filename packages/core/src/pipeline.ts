@@ -18,7 +18,9 @@ import { classifyUrl } from './signals/urls.js'
 import type { EvaluationInput, Signal, Verdict, VerdictAction, DecidedBy } from './types.js'
 import type { BurstEntry, LlmRefusal, LlmVerdict, MessageObservations, ModerationResult, PipelinePorts } from './ports.js'
 import { isLlmRefusal } from './ports.js'
-import { CSAM_HASH_MATCH, CSAM_MODERATION_MINORS, isChildSafetyVerdict, moderationImageGate } from './child-safety.js'
+import {
+  CHILD_SAFETY_HOLD_SECONDS, CSAM_HASH_MATCH, CSAM_MODERATION_MINORS, isChildSafetyMatch, moderationImageGate
+} from './child-safety.js'
 import { extractMessageSignals } from './signals/message.js'
 import {
   extractUserSignals, tenureDays, hasHardAccountVerdict, isStaleExternalBan, avatarFreshAtArrival,
@@ -746,8 +748,8 @@ const evaluateCapped = async (
     // chat's decision about the message, not the classifier's guess about it,
     // and binds every sender but admins (see stage 0).
     const adminsOwnRule = draft.decidedBy === 'chat_filter' || draft.decidedBy === 'custom_rule' ||
-      // Nor over a child-safety removal: a bot's standing says it does not spam.
-      isChildSafetyVerdict(draft)
+      // Nor over a child-safety match: a bot's standing says it does not spam.
+      isChildSafetyMatch(draft)
     const heldOnBotStanding = guestBotHadStanding() && isEnforcementAction(asked.action) &&
       !adminsOwnRule && !mayRemoveSender(signals)
     if (heldOnBotStanding) {
@@ -1502,7 +1504,8 @@ const evaluateCapped = async (
   // `modelImage` is what every model call below gets: `cleared` sends the
   // picture, anything else sends the words alone plus a note that a picture was
   // there. It is decided here, once, so that no call site can disagree.
-  let modelImage: 'none' | 'cleared' | 'explicit' | 'unchecked' = 'none'
+  let modelImage: 'none' | 'cleared' | 'explicit' | 'minors' | 'unchecked' = 'none'
+  let captionFlaggedMinors = false
   if (input.enrichment.photoBase64 !== null) {
     const photo = input.enrichment.photoBase64
     const [scan, moderation] = await Promise.all([
@@ -1520,23 +1523,28 @@ const evaluateCapped = async (
     // No vote: there is nothing for a chat to weigh, and a ballot would put
     // the message in front of more people. No signals and no evidence quote,
     // so nothing about the content reaches the "Why?" card or the store.
-    const childSafetyBan = (reasonCode: string, ruleId: string): Verdict => finalize(
-      { pSpam: 1, decidedBy: 'deterministic', ruleId, reasonCode, reasonEvidence: null },
-      [],
-      { action: 'ban', needsVote: false, banDurationSeconds: null }
-    )
     if (scan?.blocked === true) {
       meta['childSafetyMatch'] = scan.matchType ?? 'unknown'
-      return childSafetyBan(CSAM_HASH_MATCH, `child_safety:${scan.classification}`)
+      return finalize(
+        {
+          pSpam: 1, decidedBy: 'deterministic', ruleId: `child_safety:${scan.classification}`,
+          reasonCode: CSAM_HASH_MATCH, reasonEvidence: null
+        },
+        [],
+        { action: 'ban', needsVote: false, banDurationSeconds: null }
+      )
     }
-    if (gate.ban) return childSafetyBan(CSAM_MODERATION_MINORS, 'child_safety:moderation_minors')
+    captionFlaggedMinors = gate.hold
 
-    // Fail closed for the PICTURE, never for the message: a configured hash
-    // list that did not answer clears nothing, and with no list configured
-    // the moderation answer is the only look anybody took — when that is
-    // missing too, nothing has looked at all.
-    const looked = ports.childSafety ? scan !== null : moderation !== null
-    modelImage = gate.withhold !== null ? 'explicit' : looked ? 'cleared' : 'unchecked'
+    // Fail closed for the PICTURE, never for the message. Every check that is
+    // configured has to have answered: the two look for different things, so
+    // one's "clean" is no answer to the other's question. Until 2026-12-21 a
+    // clean hash list cleared a picture moderation had failed to rate, although
+    // moderation was the only check that had rated the incident's picture.
+    const looked = (ports.childSafety !== undefined || ports.moderation !== undefined) &&
+      (ports.childSafety === undefined || scan !== null) &&
+      (ports.moderation === undefined || moderation !== null)
+    modelImage = gate.withhold ?? (looked ? 'cleared' : 'unchecked')
     if (modelImage !== 'cleared') meta['imageWithheld'] = modelImage
   }
 
@@ -1559,7 +1567,7 @@ const evaluateCapped = async (
     const told: MessageObservations = {
       ...observations,
       ...(modelImage === 'cleared' ? { imageCleared: true } : {}),
-      ...(modelImage === 'explicit' || modelImage === 'unchecked' ? { imageWithheld: modelImage } : {})
+      ...(modelImage !== 'none' && modelImage !== 'cleared' ? { imageWithheld: modelImage } : {})
     }
     return safe(label, () => ports.llm!.classify(shown, told))
   }
@@ -1587,6 +1595,35 @@ const evaluateCapped = async (
       banDurationSeconds: null
     }
   )
+
+  /**
+   * A caption moderation flagged for minors: the words are read before anything
+   * is done about the person, because the category fires on the subject and most
+   * sentences about it are news and warnings. Only a definite "harmless" lets
+   * the message go on to be judged like any other; a hostile reading, a doubt,
+   * a refusal and silence all hold it. No ballot: that would put the message in
+   * front of more people. An admin undoes it from the notice.
+   *
+   * Not with the antispam switched off: unlike a hash match this is our own
+   * reading of somebody's words, which that chat has declined.
+   */
+  if (captionFlaggedMinors && input.policy.enabled) {
+    const answer = ports.llm ? await askModel('llm_minors', null) : null
+    if (answer) stampModelAnswer(answer)
+    const harmless = answer !== null && !isLlmRefusal(answer) &&
+      answer.pSpam < 0.5 && answer.reasonCode !== 'unsure'
+    if (!harmless) {
+      return finalize(
+        {
+          pSpam: 0.5, decidedBy: 'deterministic', ruleId: 'child_safety:moderation_minors',
+          reasonCode: CSAM_MODERATION_MINORS, reasonEvidence: null
+        },
+        [],
+        { action: 'mute', needsVote: false, banDurationSeconds: CHILD_SAFETY_HOLD_SECONDS }
+      )
+    }
+    meta['minorsCaptionCleared'] = true
+  }
 
   const allowedByAdmin = input.policy.customRules.some((raw) => {
     const rule = parseCustomRule(raw)
@@ -2850,7 +2887,7 @@ const evaluateCapped = async (
   const pictureUnderFloor = unreadPicture && scorePSpam < LLM_GREY_LOW
   if (pictureUnderFloor) meta['unreadPicture'] = true
 
-  const needsLlm = inGreyZone ||
+  const needsReader = inGreyZone ||
     silencedByStanding ||
     guestDelivery ||
     (scorePSpam > LLM_GREY_HIGH && (!decisive || unearnedEnforcement)) ||
@@ -2860,7 +2897,6 @@ const evaluateCapped = async (
     // can read it is the difference between clearing a message and never
     // having looked at it (2026-07-31).
     foreignScript !== null ||
-    pictureUnderFloor ||
     // A wave left the low-information gate to be READ. Measured the day it
     // shipped (2026-11-22): the wave signal lifts a new account's short reply
     // to 0.31 and an ordinary newcomer's to 0.20, both under the grey floor, so
@@ -2872,6 +2908,7 @@ const evaluateCapped = async (
     // question at all, the post shown above it, is something only the model is
     // told about (2026-12-17).
     showsForeignPost
+  const needsLlm = needsReader || pictureUnderFloor
   let llmNeededButUnavailable = false
   let llmRefused = false
 
@@ -2899,7 +2936,21 @@ const evaluateCapped = async (
     )
   }
 
-  if (needsLlm && ports.llm) {
+  /**
+   * The message IS the picture, and the picture may not be shown. The model
+   * would be judging an empty message by the note that something was withheld,
+   * and its guess would be cached as a reading. So it is not asked: where a
+   * reader was needed the chat is the reader left, and a picture that was merely
+   * unread stays with the score — asking the chat about every newcomer's sticker
+   * for the length of a provider's outage would be the louder failure.
+   */
+  const nothingToShow = modelImage !== 'none' && modelImage !== 'cleared' &&
+    text.trim() === '' && input.message.urls.length === 0 && input.message.inlineButtons.length === 0 &&
+    input.message.forward === null && !guestDelivery && !showsForeignPost
+  if (needsLlm && ports.llm && nothingToShow) {
+    meta['llmSkipped'] = 'nothing_to_show'
+    llmNeededButUnavailable = needsReader || modelImage === 'explicit'
+  } else if (needsLlm && ports.llm) {
     const answer = await askModel('llm', null, observed)
     if (answer) stampModelAnswer(answer)
     // A refusal goes down the unavailable path — the score decides whatever it

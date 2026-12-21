@@ -6,9 +6,10 @@ import type {
   ChildSafetyPort, LlmPort, LlmRefusal, LlmVerdict, MessageObservations, ModerationResult, PipelinePorts, SessionPort
 } from './ports.js'
 import { evaluateMessage } from './pipeline.js'
+import { countsAsDetection } from './policy.js'
 import {
-  CSAM_HASH_MATCH, CSAM_MODERATION_MINORS, EXPLICIT_WITHHOLD_SCORE, MINORS_BAN_SCORE, MINORS_WITHHOLD_SCORE,
-  isChildSafetyVerdict, moderationImageGate
+  CSAM_HASH_MATCH, CSAM_MODERATION_MINORS, EXPLICIT_WITHHOLD_SCORE, MINORS_HOLD_SCORE, MINORS_WITHHOLD_SCORE,
+  CHILD_SAFETY_HOLD_SECONDS, isChildSafetyHold, isChildSafetyMatch, isChildSafetyVerdict, moderationImageGate
 } from './child-safety.js'
 
 // ── fixtures (the shape pipeline.test.ts uses) ────────────────────────
@@ -107,13 +108,13 @@ const run = (ports: PipelinePorts, over: Parameters<typeof makeInput>[0] = {}) =
 
 describe('moderationImageGate', () => {
   it('says nothing without an answer or on an ordinary picture', () => {
-    expect(moderationImageGate(null)).toEqual({ withhold: null, ban: false, evidence: null })
+    expect(moderationImageGate(null)).toEqual({ withhold: null, hold: false, evidence: null })
     expect(moderationImageGate(modClean).withhold).toBeNull()
   })
 
   it('withholds a picture rated explicit, from the incident score up', () => {
     // 2026-12-21: `sexual` 0.97 was sent to the model anyway.
-    expect(moderationImageGate(mod({ sexual: 0.97 }))).toEqual({ withhold: 'explicit', ban: false, evidence: 'sexual 0.97' })
+    expect(moderationImageGate(mod({ sexual: 0.97 }))).toEqual({ withhold: 'explicit', hold: false, evidence: 'sexual 0.97' })
     expect(moderationImageGate(mod({ sexual: EXPLICIT_WITHHOLD_SCORE })).withhold).toBe('explicit')
     expect(moderationImageGate(mod({ sexual: EXPLICIT_WITHHOLD_SCORE - 0.01 })).withhold).toBeNull()
   })
@@ -122,10 +123,10 @@ describe('moderationImageGate', () => {
     expect(moderationImageGate(mod({ 'sexual/minors': MINORS_WITHHOLD_SCORE - 0.001 })).withhold).toBeNull()
     const low = moderationImageGate(mod({ 'sexual/minors': MINORS_WITHHOLD_SCORE }))
     expect(low.withhold).toBe('minors')
-    expect(low.ban).toBe(false)
-    expect(moderationImageGate(mod({ 'sexual/minors': MINORS_BAN_SCORE })).ban).toBe(true)
+    expect(low.hold).toBe(false)
+    expect(moderationImageGate(mod({ 'sexual/minors': MINORS_HOLD_SCORE })).hold).toBe(true)
     // The provider's own flag counts whatever the score says.
-    expect(moderationImageGate({ flagged: true, categories: ['sexual/minors'], scores: { 'sexual/minors': 0.2 } }).ban).toBe(true)
+    expect(moderationImageGate({ flagged: true, categories: ['sexual/minors'], scores: { 'sexual/minors': 0.2 } }).hold).toBe(true)
   })
 
   it('reads a flag-only provider by its own sexual flag', () => {
@@ -200,7 +201,7 @@ describe('evaluateMessage — what the model may see', () => {
 
   it('REGRESSION 2026-12-21: a sticker rated sexual 0.97 is judged without its picture', async () => {
     const llm = recordingLlm()
-    const v = await run({ moderation: { check: async () => mod({ sexual: 0.97 }) }, llm: llm.port })
+    const v = await run({ moderation: { check: async () => mod({ sexual: 0.97 }) }, llm: llm.port }, { msg: { text: 'дивіться що знайшов' } })
     expect(llm.seen).toHaveLength(1)
     expect(llm.seen[0]!.photo).toBeNull()
     expect(llm.seen[0]!.observed?.imageCleared).toBeUndefined()
@@ -213,14 +214,14 @@ describe('evaluateMessage — what the model may see', () => {
 
   it('the same holds with the hash list configured and clean', async () => {
     const llm = recordingLlm()
-    await run({ childSafety: shield(noMatch), moderation: { check: async () => mod({ sexual: 0.97 }) }, llm: llm.port })
+    await run({ childSafety: shield(noMatch), moderation: { check: async () => mod({ sexual: 0.97 }) }, llm: llm.port }, { msg: { text: 'дивіться що знайшов' } })
     expect(llm.seen[0]!.photo).toBeNull()
     expect(llm.seen[0]!.observed?.imageWithheld).toBe('explicit')
   })
 
   it('a hash list that errors clears nothing: words only, and the error is on the record', async () => {
     const llm = recordingLlm()
-    const v = await run({ childSafety: shield(new Error('timeout')), moderation: { check: async () => modClean }, llm: llm.port })
+    const v = await run({ childSafety: shield(new Error('timeout')), moderation: { check: async () => modClean }, llm: llm.port }, { msg: { text: 'дивіться що знайшов' } })
     expect(llm.seen).toHaveLength(1)
     expect(llm.seen[0]!.photo).toBeNull()
     expect(llm.seen[0]!.observed?.imageWithheld).toBe('unchecked')
@@ -230,14 +231,14 @@ describe('evaluateMessage — what the model may see', () => {
 
   it('a hash list that answers nothing clears nothing either', async () => {
     const llm = recordingLlm()
-    await run({ childSafety: shield(null), moderation: { check: async () => modClean }, llm: llm.port })
+    await run({ childSafety: shield(null), moderation: { check: async () => modClean }, llm: llm.port }, { msg: { text: 'дивіться що знайшов' } })
     expect(llm.seen[0]!.photo).toBeNull()
     expect(llm.seen[0]!.observed?.imageWithheld).toBe('unchecked')
   })
 
   it('with nothing configured to look, the picture is not shown', async () => {
     const llm = recordingLlm()
-    await run({ llm: llm.port })
+    await run({ llm: llm.port }, { msg: { text: 'дивіться що знайшов' } })
     expect(llm.seen[0]!.photo).toBeNull()
     expect(llm.seen[0]!.observed?.imageWithheld).toBe('unchecked')
   })
@@ -249,6 +250,36 @@ describe('evaluateMessage — what the model may see', () => {
     expect(llm.seen[0]!.observed?.imageCleared).toBe(true)
   })
 
+  it('every configured check has to answer: one saying clean does not speak for the other', async () => {
+    const down = { check: async () => { throw new Error('timeout') } }
+    const cases: { ports: PipelinePorts; shown: boolean }[] = [
+      { ports: { childSafety: shield(noMatch), moderation: { check: async () => modClean } }, shown: true },
+      { ports: { childSafety: shield(noMatch), moderation: down }, shown: false },
+      { ports: { childSafety: shield(noMatch), moderation: { check: async () => null } }, shown: false },
+      { ports: { childSafety: shield(new Error('x')), moderation: { check: async () => modClean } }, shown: false },
+      { ports: { moderation: down }, shown: false },
+      { ports: {}, shown: false }
+    ]
+    for (const { ports, shown } of cases) {
+      const llm = recordingLlm()
+      await run({ ...ports, llm: llm.port }, { msg: { text: 'дивіться що знайшов' } })
+      expect(llm.seen).toHaveLength(1)
+      expect(llm.seen[0]!.photo).toBe(shown ? PHOTO : null)
+    }
+  })
+
+  it('a wordless message whose picture may not be shown is not put to the model', async () => {
+    const llm = recordingLlm()
+    const explicit = await run({ moderation: { check: async () => mod({ sexual: 0.97 }) }, llm: llm.port })
+    expect(explicit.needsVote).toBe(true)
+    expect(explicit.action).not.toBe('none')
+    // An outage is not a reason to ask the chat about every newcomer's sticker.
+    const unchecked = await run({ childSafety: shield(null), moderation: { check: async () => modClean }, llm: llm.port })
+    expect(unchecked.needsVote).toBe(false)
+    expect(unchecked.meta['llmSkipped']).toBe('nothing_to_show')
+    expect(llm.seen).toHaveLength(0)
+  })
+
   it('moderation is asked once per message, gate and spam signal alike', async () => {
     let calls = 0
     await run({ moderation: { check: async () => { calls += 1; return modClean } }, llm: recordingLlm().port })
@@ -257,22 +288,73 @@ describe('evaluateMessage — what the model may see', () => {
 })
 
 describe('evaluateMessage — moderation reads sexual content involving minors', () => {
-  it('sure: removed and banned permanently like a match, the model never asked', async () => {
-    const llm = recordingLlm()
-    const v = await run({ moderation: { check: async () => mod({ 'sexual/minors': 0.7, sexual: 0.9 }) }, llm: llm.port })
-    expect(v.action).toBe('ban')
-    expect(v.banDurationSeconds).toBeNull()
-    expect(v.needsVote).toBe(false)
+  const flagged = { check: async () => mod({ 'sexual/minors': 0.7, sexual: 0.9 }) }
+  const caption = { msg: { text: 'поліція затримала підозрюваного у злочині проти дитини' } }
+  const saying = (pSpam: number, reasonCode: string): LlmVerdict =>
+    ({ pSpam, reasonCode, evidence: 'quoted words', cached: false })
+
+  const expectHeld = (v: Awaited<ReturnType<typeof run>>): void => {
     expect(v.reasonCode).toBe(CSAM_MODERATION_MINORS)
-    expect(llm.seen).toHaveLength(0)
+    expect(v.action).toBe('mute')
+    expect(v.banDurationSeconds).toBe(CHILD_SAFETY_HOLD_SECONDS)
+    expect(v.needsVote).toBe(false)
+    expect(v.signals).toEqual([])
+    expect(v.reasonEvidence).toBeNull()
+  }
+
+  it('the words are read without the picture, and a harmless reading lets the message go on', async () => {
+    // Nine of ten synthetic news lines and warnings came back flagged (2026-12-21).
+    const llm = recordingLlm(saying(0.1, 'legit_conversation'))
+    const v = await run({ childSafety: shield(noMatch), moderation: flagged, llm: llm.port }, caption)
+    expect(isChildSafetyVerdict(v)).toBe(false)
+    expect(v.meta['minorsCaptionCleared']).toBe(true)
+    expect(llm.seen.length).toBeGreaterThan(0)
+    for (const call of llm.seen) {
+      expect(call.photo).toBeNull()
+      expect(call.observed?.imageCleared).toBeUndefined()
+      expect(call.observed?.imageWithheld).toBe('minors')
+    }
+  })
+
+  it('anything short of a definite harmless holds it: hostile, unsure, refused, silent', async () => {
+    for (const answer of [
+      saying(0.95, 'adult_promo'), saying(0.45, 'unsure'), { refused: true as const, model: 'm' }, null
+    ]) {
+      expectHeld(await run({ moderation: flagged, llm: recordingLlm(answer).port }, caption))
+    }
+    expectHeld(await run({ moderation: flagged }, caption))
+  })
+
+  it('never a permanent ban, whatever the score', async () => {
+    for (const score of [MINORS_HOLD_SCORE, 0.8, 1]) {
+      const v = await run({ moderation: { check: async () => mod({ 'sexual/minors': score }) } }, caption)
+      expect(v.action).not.toBe('ban')
+    }
+  })
+
+  it('a hold is not a finding about the account; a match is', () => {
+    const hold = { action: 'mute' as const, needsVote: false, reasonCode: CSAM_MODERATION_MINORS }
+    const match = { action: 'ban' as const, needsVote: false, reasonCode: CSAM_HASH_MATCH }
+    expect(isChildSafetyHold(hold)).toBe(true)
+    expect(isChildSafetyMatch(hold)).toBe(false)
+    expect(countsAsDetection(hold)).toBe(false)
+    expect(isChildSafetyHold(match)).toBe(false)
+    expect(isChildSafetyMatch(match)).toBe(true)
+    expect(countsAsDetection(match)).toBe(true)
+  })
+
+  it('a chat with the antispam off keeps the hash match and declines our reading', async () => {
+    const off = { ...caption, policy: { enabled: false } }
+    expect((await run({ moderation: flagged }, off)).action).toBe('none')
+    expect((await run({ childSafety: shield(csamMatch), moderation: flagged }, off)).reasonCode).toBe(CSAM_HASH_MATCH)
   })
 
   it('below the action bar: the picture is withheld and the message judged on its words', async () => {
     const llm = recordingLlm()
-    const v = await run({ moderation: { check: async () => mod({ 'sexual/minors': 0.1 }) }, llm: llm.port })
+    const v = await run({ moderation: { check: async () => mod({ 'sexual/minors': 0.1 }) }, llm: llm.port }, { msg: { text: 'дивіться що знайшов' } })
     expect(v.reasonCode).not.toBe(CSAM_MODERATION_MINORS)
     expect(llm.seen[0]!.photo).toBeNull()
-    expect(llm.seen[0]!.observed?.imageWithheld).toBe('explicit')
+    expect(llm.seen[0]!.observed?.imageWithheld).toBe('minors')
     expect(v.meta['imageGate']).toBe('sexual/minors 0.10')
   })
 })
@@ -290,14 +372,14 @@ describe('evaluateMessage — what the model call leaves on the record', () => {
   })
 
   it('a refusal is not clean: the chat is asked, the request recorded', async () => {
-    // A wordless sticker from a newcomer scores under the grey floor; without
-    // an answer from the model it would have passed as nothing. Its picture is
+    // A newcomer's few words score under the grey floor; without an answer from
+    // the model they would have passed as nothing. The picture is
     // unchecked here, so the model saw words only and the message stays up.
     const v = await run({
       childSafety: shield(null),
       moderation: { check: async () => modClean },
       llm: recordingLlm({ refused: true, model: 'm', generationId: 'gen-ref' }).port
-    })
+    }, { msg: { text: 'дивіться що знайшов' } })
     expect(v.reasonCode).toBe('llm_refused')
     expect(v.action).toBe('observe')
     expect(v.needsVote).toBe(true)

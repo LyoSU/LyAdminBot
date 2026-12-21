@@ -28,6 +28,21 @@ const EMOJI_ONLY_MAX_CODEPOINTS = 32
 
 const codepointLength = (text: string): number => [...text].length
 
+const TELEGRAM_LINK_REGEX = /^(?:https?:\/\/)?(?:t|telegram)\.me\/\S+$/i
+
+/**
+ * Whether the text is t.me/telegram.me links and nothing else.
+ *
+ * Word by word, never one expression over the whole text. The single regex this
+ * replaces repeated a group whose `\S+` could also swallow the next link, so
+ * links glued together had exponentially many readings: 152 characters held the
+ * event loop, and with it every chat, for 8.6 seconds (2026-12-21).
+ */
+const isOnlyTelegramLinks = (text: string): boolean => {
+  const words = text.trim().split(/\s+/)
+  return words[0] !== '' && words.every((word) => TELEGRAM_LINK_REGEX.test(word))
+}
+
 /**
  * Trust signals that are all one observation of one property — there is barely
  * anything here to read — so at most one of them may be paid for.
@@ -448,7 +463,7 @@ export const extractMessageSignals = (msg: NormalizedMessage): Signal[] => {
 
   // Message consisting solely of t.me/telegram.me links — internal pointer,
   // not external promo.
-  if (text && !hasSuspicious && /^[\s\n]*((https?:\/\/)?(t\.me|telegram\.me)\/\S+[\s\n]*)+$/i.test(text)) {
+  if (text && !hasSuspicious && isOnlyTelegramLinks(text)) {
     signals.push({ name: 'internal_link_only' })
   }
 

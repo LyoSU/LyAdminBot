@@ -1,3 +1,5 @@
+import { parseBananDuration } from './duration.js'
+
 /**
  * A slash command, if the message is one addressed to this bot.
  *
@@ -28,3 +30,42 @@ export const parseCommand = (text: string, selfUsername: string | null | undefin
   }
   return { name: name.toLowerCase(), args: args.trim() }
 }
+
+/**
+ * Whether a member's command is only a command, so that running it may stand
+ * in for judging the message.
+ *
+ * A handler ends the message's journey: whatever it does not look at, nobody
+ * looks at. `/warn`, `/extra` and `/welcome` returned silently for anyone but
+ * an admin, and `/banan` read one word of its text, so an advert written after
+ * any of them stayed in the chat unread (2026-12-21).
+ *
+ * Hence an allowlist, and the answer for everything else is "judge it": a
+ * command added later is covered before anybody remembers this file. Admins are
+ * not asked — the pipeline does not act on them.
+ *
+ * `/report` runs whatever follows it, because people do explain what they are
+ * reporting, and its handler removes the command in every branch.
+ */
+export const isOnlyCommand = (command: Command, carriesMore: boolean): boolean => {
+  if (command.name === 'report') return true
+  if (carriesMore) return false
+  if (command.args === '') return true
+  return command.name === 'banan' && parseBananDuration(command.args).explicit
+}
+
+/**
+ * Content a command message can hold beside its text: a picture it captions, a
+ * link under its words, buttons, a forward's origin, a quote from another chat.
+ */
+export const carriesMoreThanText = (message: {
+  media: unknown
+  forward: unknown
+  markup: unknown
+  viaBot: unknown
+  entities: readonly { kind: string }[]
+  replyToMessage: { origin: string } | null
+}): boolean =>
+  message.media !== null || message.forward !== null || message.markup !== null || message.viaBot !== null ||
+  message.entities.some((e) => e.kind === 'text_link') ||
+  (message.replyToMessage !== null && message.replyToMessage.origin !== 'same_chat')

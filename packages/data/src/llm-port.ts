@@ -402,6 +402,16 @@ const pictureKeyOf = (input: EvaluationInput): string | null => {
   return (ids as string[]).sort().join(',')
 }
 
+/** What the model is told about a picture it is not shown. No scores: a note, not evidence. */
+const WITHHELD_IMAGE_FACT: Record<NonNullable<MessageObservations['imageWithheld']>, string> = {
+  explicit: 'the message also carries an image that is NOT shown to you: the automated content check rated it sexually explicit',
+  minors: 'the message also carries an image that is NOT shown to you: a text filter flagged the words for sexual ' +
+    'content involving minors. The filter reacts to the topic, so news, warnings and discussion trigger it too. ' +
+    'Read what the words do: offering, seeking or sexualising minors is spam with reason_code "adult_promo"; ' +
+    'reporting, condemning or asking for help is not spam; if you cannot tell, answer "unsure"',
+  unchecked: 'the message also carries an image that is NOT shown to you: it could not be checked'
+}
+
 export const contextDigest = (input: EvaluationInput): string => {
   const msg = input.message
   const links = msg.urls.map((u) => `${u.hidden ? 'h' : 'v'}:${u.target}`).sort().join(',')
@@ -528,7 +538,12 @@ export const cacheKeyFor = (
   const image = picture !== null ? `:img:${picture}` : ''
   // A withheld picture is a different question from no picture: the prompt
   // says one was there. Appended only when present, for the same reason.
-  const withheld = observed?.imageWithheld ? `:wh:${observed.imageWithheld}` : ''
+  // With the picture's identity too, unless the words carry the question by
+  // themselves: two stickers nobody may see and no text between them are not
+  // one message, and until 2026-12-21 one answer was served for both.
+  const hiddenPicture = observed?.imageWithheld && !isDistinctive(input.message.text) ? pictureKeyOf(input) : ''
+  if (hiddenPicture === null) return null
+  const withheld = observed?.imageWithheld ? `:wh:${observed.imageWithheld}${hiddenPicture && `:${hiddenPicture}`}` : ''
   return sha(`${model}:${promptFingerprint()}:${contextDigest(input)}:${repeated}${image}${withheld}:${keyText}`)
 }
 
@@ -551,7 +566,8 @@ export class OpenRouterLlmPort implements LlmPort {
    */
   private static refusalKeyFor(model: string, input: EvaluationInput, observed?: MessageObservations): string {
     const photo = input.enrichment.photoBase64
-    return sha(`${model}:${photo === null ? '-' : sha(photo)}:${observed?.imageWithheld ?? '-'}:${input.message.text}`)
+    const hidden = observed?.imageWithheld ? `${observed.imageWithheld}:${pictureKeyOf(input) ?? '-'}` : '-'
+    return sha(`${model}:${photo === null ? '-' : sha(photo)}:${hidden}:${input.message.text}`)
   }
 
   private rememberRefusal(key: string): void {
@@ -1230,9 +1246,7 @@ export const buildUserContent = (
   // No score and no detail: the model is told what it is missing, not given a
   // reading of the picture to treat as evidence of its own.
   if (!input.enrichment.photoBase64 && observed?.imageWithheld) {
-    facts.push(observed.imageWithheld === 'explicit'
-      ? 'the message also carries an image that is NOT shown to you: the automated content check rated it sexually explicit'
-      : 'the message also carries an image that is NOT shown to you: it could not be checked')
+    facts.push(WITHHELD_IMAGE_FACT[observed.imageWithheld])
   }
   // System-computed and therefore unquoted: it is a count of what we watched
   // arrive, with no user-authored text in it. See `MessageObservations` for why

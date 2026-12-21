@@ -26,6 +26,7 @@
  *    noise; below it, a second opinion is worth the prompt.
  *  - NaN / out-of-range pSpam fails safe to observe (never to action).
  */
+import { isChildSafetyHold } from './child-safety.js'
 import type { SignalName } from './signals/registry.js'
 import type { StrictnessPreset, Verdict, VerdictAction, ChatKind } from './types.js'
 
@@ -499,6 +500,7 @@ export const VOTE_SKIP_REASON_CODES: ReadonlySet<string> = new Set(['job_scam', 
  *    would let two unconfirmed suspicions add up to a certainty.
  *  - a verdict still out for a vote. The chat has not answered yet; recording
  *    it now would mean the question was rhetorical.
+ *  - a child-safety hold, which is that same open question put to an admin.
  *
  * Everything else that removed the message counts, including a plain `delete`:
  * the pipeline was sure enough to act without asking.
@@ -510,7 +512,8 @@ export const countsAsDetection = (verdict: {
 }): boolean =>
   isEnforcementAction(verdict.action) &&
   !verdict.needsVote &&
-  verdict.reasonCode !== 'content_unconfirmed'
+  verdict.reasonCode !== 'content_unconfirmed' &&
+  !isChildSafetyHold(verdict)
 
 /**
  * Whether a verdict is about the SENDER at all, or only about our own rules.

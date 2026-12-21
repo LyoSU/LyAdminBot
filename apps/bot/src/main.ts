@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import { BotKeyboard, Chat, User, html, type EphemeralCallbackQuery, type Message } from '@mtcute/node'
 import {
   evaluateMessage, tallyVotes, extractBioSignals, BIO_PROMO_SIGNALS,
-  isEnforcementAction, countsAsDetection, isChatFilterVerdict, isChildSafetyVerdict,
+  isEnforcementAction, countsAsDetection, isChatFilterVerdict, isChildSafetyHold, isChildSafetyVerdict,
   normalizeFilters, hasActiveFilters, toggleIn, FILTERABLE_SCRIPTS, LOCK_KINDS, FILTER_ACTIONS, FLOOD_PRESETS, type ChatFilters,
   parseEntries, normalizeWord, normalizeDomain, MAX_WORDS, MAX_DOMAINS,
   DEFAULT_WARN_SETTINGS, WARN_LIMITS, WARN_LIMIT_ACTIONS, WARN_MUTE_SECONDS, WARN_BAN_SECONDS, warnOutcome,
@@ -99,7 +99,7 @@ import { COPY_CLUSTER_WINDOW_MS, copyClusterKey, copySiblings, isCopyClusterTrig
 import { phraseKey, phraseSpread } from './phrase-memory.js'
 import { DuplicateTally } from './duplicate-tally.js'
 import { getUsersEach } from './users-each.js'
-import { parseCommand } from './command.js'
+import { carriesMoreThanText, isOnlyCommand, parseCommand } from './command.js'
 import { isEphemeralCommand } from './ephemeral-commands.js'
 import { parseReportTarget } from './report-target.js'
 import { noticeDelivery } from './quiet.js'
@@ -125,6 +125,9 @@ const pendingInput = new PendingInput()
 // cannot say. Deliberately not persisted: an outage that ended while we were
 // down is not an outage, and the first live call re-establishes the truth.
 const llmHealth = new LlmHealth()
+// The same question about the child-safety hash list, which fails as quietly:
+// pictures are withheld and the messages are still judged.
+const shieldHealth = new LlmHealth()
 // Module-level handle so the vote path can self-learn into Qdrant, not just
 // search it. Null when embeddings/Qdrant are not configured.
 const vectorPort = config.qdrantUrl && config.openaiApiKey
@@ -162,7 +165,21 @@ const buildPorts = (): PipelinePorts => {
     ports.childSafety = new ArachnidShieldPort({
       username: config.shield.username,
       password: config.shield.password,
-      ...(config.shield.endpoint !== null ? { endpoint: config.shield.endpoint } : {})
+      ...(config.shield.endpoint !== null ? { endpoint: config.shield.endpoint } : {}),
+      onFailure: ({ status }) => {
+        const report = shieldHealth.noteFailure()
+        if (report?.kind === 'down') {
+          log.error('child_safety_outage', {
+            consecutive: report.consecutive,
+            ...(status !== null ? { status } : {}),
+            ...(report.repeated ? { stillDown: true } : {})
+          })
+        }
+      },
+      onAnswer: () => {
+        const report = shieldHealth.noteAnswer()
+        if (report?.kind === 'recovered') log.info('child_safety_recovered', { missed: report.missed })
+      }
     })
   }
   if (config.openrouterApiKey) {
@@ -7168,7 +7185,14 @@ const handleMessageHere = async ({ message, isEdit, albumSiblings }: IncomingMes
   if (userSender && !isEdit) {
     // Group service commands. /settings never renders a panel in the chat —
     // PM deep link only; /start and /help reply with the one-line hint.
-    const cmd = parseCommand(message.text ?? '', selfUsername)
+    const typed = parseCommand(message.text ?? '', selfUsername)
+    // Every branch below ends in `return`, so a member's message gets there only
+    // when it is nothing but a command; the rest is judged like any message.
+    // The member lookup is spent only on the messages where it decides.
+    const cmd = typed !== null && (isOnlyCommand(typed, carriesMoreThanText(message)) ||
+      await isChatAdmin(chat.id, userSender.id))
+      ? typed
+      : null
     /** The command, addressed to us, with nothing after it. */
     const bare = (name: string): boolean => cmd?.name === name && cmd.args === ''
     if (bare('settings') && selfUsername) {
@@ -8095,7 +8119,7 @@ const handleMessageHere = async ({ message, isEdit, albumSiblings }: IncomingMes
   if (result.applied && removesSender(verdict.action)) {
     await dropGate(chat.id, sender.id, `enforced:${verdict.action}`)
     void store.noteArrivalOutcome(chat.id, sender.id, 'removed').catch(() => { /* no row is fine */ })
-    if (userSender && !verdict.needsVote && !isChatFilterVerdict(verdict)) {
+    if (userSender && !verdict.needsVote && !isChatFilterVerdict(verdict) && !isChildSafetyHold(verdict)) {
       void surfaceCohort(chat.id, userSender).catch(() => { /* best-effort */ })
     }
     // The account's record, not this message, is what carries to its other
@@ -8106,8 +8130,10 @@ const handleMessageHere = async ({ message, isEdit, albumSiblings }: IncomingMes
   }
 
   let retroPurged = 0
-  // A filter judged this one message; what the sender wrote before it stands.
-  if (result.applied && removesSender(verdict.action) && !isChatFilterVerdict(verdict)) {
+  // A filter judged this one message, and a held caption is one message too;
+  // what the sender wrote before it stands.
+  if (result.applied && removesSender(verdict.action) && !isChatFilterVerdict(verdict) &&
+      !isChildSafetyHold(verdict)) {
     const targets = senderLog.purgeTargets(chat.id, sender.id, {
       except: message.id, minPSpam: BURST_GREY_FLOOR
     })
@@ -8714,7 +8740,10 @@ const handleMessageHere = async ({ message, isEdit, albumSiblings }: IncomingMes
     // never enough to silence somebody the bot could not remove.
     const power = incidentPowerFor(executed, actedVisibly)
     const live = incidents.live(chat.id, sender.id)
-    const delivery = noticeDelivery(policy, verdict, NOTIFY_TTL_COMPACT_MS, selfUsername ?? null)
+    // A held caption waits for an admin, so its notice is a question and quiet
+    // mode does not take its button away.
+    const delivery = noticeDelivery(
+      policy, { needsVote: verdict.needsVote || isChildSafetyHold(verdict) }, NOTIFY_TTL_COMPACT_MS, selfUsername ?? null)
 
     /**
      * One notice per run, not per message — with one exception, which is the

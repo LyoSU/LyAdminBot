@@ -240,7 +240,7 @@ export const tr: Locale = {
     arrived_with_spammer_auto: 'bir spamcıyla birlikte katıldı ve ona benziyor — bot yasakladı',
     admin_arrival_ban: 'yönetici yeni üyeler listesinden yasakladı',
     csam_hash_match: 'görsel, bilinen çocuk istismarı materyali veritabanıyla eşleşti',
-    csam_moderation_minors: 'reşit olmayanları içeren cinsel içerik',
+    csam_moderation_minors: 'açıklama reşit olmayanlarla ilgili cinsel içeriğe benziyor, bir yöneticinin kontrol etmesi gerekiyor',
     llm_refused: 'otomatik kontrol bu mesajı değerlendirmeyi reddetti, karar sohbetin'
   },
   reasonFallback: 'şüpheli etkinlik',

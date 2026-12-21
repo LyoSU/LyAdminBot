@@ -4393,13 +4393,16 @@ describe('evaluateMessage — a picture nobody has read', () => {
   const advert = { pSpam: 0.97, reasonCode: 'channel_promo', evidence: null, cached: false }
   // New here and new everywhere, nothing else: the shape the fortnight's 407
   // rows had, scoring under the grey floor on newness alone.
+  // Checked and found clean: a picture nothing has checked is not shown to the
+  // model at all, and without words there is then nothing to ask it about.
+  const moderation = { check: async () => ({ flagged: false, categories: [], scores: {} }) }
   const quietNewcomer = { messagesInChat: 2, messagesGlobal: 4, localAgeDays: 20, predictedAgeDays: 300 }
 
   it('asks the one stage that can see it', async () => {
     let calls = 0
     const v = await evaluateMessage(
       makeInput({ msg: { text: '', attachments: photo }, user: quietNewcomer, enrichment: { photoBase64: 'aGk=' } }),
-      { llm: { classify: async () => { calls += 1; return advert } } })
+      { moderation, llm: { classify: async () => { calls += 1; return advert } } })
     expect(calls).toBe(1)
     expect(v.decidedBy).toBe('llm')
     expect(v.meta?.['unreadPicture']).toBe(true)
@@ -4409,7 +4412,7 @@ describe('evaluateMessage — a picture nobody has read', () => {
     let calls = 0
     await evaluateMessage(
       makeInput({ msg: { text: 'дивіться 👇', attachments: photo }, user: quietNewcomer, enrichment: { photoBase64: 'aGk=' } }),
-      { llm: { classify: async () => { calls += 1; return advert } } })
+      { moderation, llm: { classify: async () => { calls += 1; return advert } } })
     expect(calls).toBe(1)
   })
 
@@ -4420,7 +4423,7 @@ describe('evaluateMessage — a picture nobody has read', () => {
     let calls = 0
     const v = await evaluateMessage(
       makeInput({ msg: { text: '', attachments: photo }, user: quietNewcomer }),
-      { llm: { classify: async () => { calls += 1; return advert } } })
+      { moderation, llm: { classify: async () => { calls += 1; return advert } } })
     expect(calls).toBe(0)
     expect(v.action).toBe('none')
     expect(v.meta?.['unreadPicture']).toBeUndefined()
@@ -4433,7 +4436,7 @@ describe('evaluateMessage — a picture nobody has read', () => {
         msg: { text: '', attachments: photo }, user: quietNewcomer,
         enrichment: { photoBase64: 'aGk=', llmClearedAgoMs: 60_000 }
       }),
-      { llm: { classify: async () => { calls += 1; return advert } } })
+      { moderation, llm: { classify: async () => { calls += 1; return advert } } })
     expect(calls).toBe(1)
     expect(v.reasonCode).not.toBe('llm_cleared_recently')
   })

@@ -8,7 +8,7 @@
  * chat-trusted users. The pipeline also guards these — defense in depth.
  */
 import type { Verdict } from '@lyadmin/core'
-import { OVERRIDES_CHAT_TRUST_SIGNALS, isChatFilterVerdict, isChildSafetyVerdict } from '@lyadmin/core'
+import { OVERRIDES_CHAT_TRUST_SIGNALS, isChatFilterVerdict, isChildSafetyMatch } from '@lyadmin/core'
 
 export interface ExecutionTarget {
   chatId: number
@@ -165,10 +165,10 @@ export const applyVerdict = async (
   // Nor is it a pass from the chat's own house rules: a filter is the admins'
   // rule, not our judgement, and the list grows by ham votes and overrides that
   // say "not a spammer", never "may break the rules" (2026-11-18).
-  // And not from a child-safety removal: a hash match is a third party's
+  // And not from a child-safety match: that is a third party's
   // verdict on the exact file, and trust says only "not a spammer".
   if (guards.senderIsTrusted && !hasHardAccountVerdict(verdict) && !isChatFilterVerdict(verdict) &&
-      !isChildSafetyVerdict(verdict)) {
+      !isChildSafetyMatch(verdict)) {
     result.skippedReason = 'senderIsTrusted'
     return result
   }

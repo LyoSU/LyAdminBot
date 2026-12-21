@@ -75,3 +75,35 @@ describe('ArachnidShieldPort', () => {
     await expect(shield.scan(webpBase64)).rejects.toThrow(/aborted/)
   })
 })
+
+describe('ArachnidShieldPort — is the list reachable', () => {
+  const watched = (fetchImpl: typeof fetch) => {
+    const seen: (string | number | null)[] = []
+    const watchedPort = new ArachnidShieldPort({
+      username: 'user', password: 'pass', fetchImpl,
+      onAnswer: () => { seen.push('answer') },
+      onFailure: ({ status }) => { seen.push(status) }
+    })
+    return { seen, watchedPort }
+  }
+
+  it('reports an answer, a refusal with its status, and a failure without one', async () => {
+    const ok = watched(answering(200, { classification: 'no-known-match' }).fetchImpl)
+    await ok.watchedPort.scan(webpBase64)
+    expect(ok.seen).toEqual(['answer'])
+
+    const refused = watched(answering(401, {}).fetchImpl)
+    await expect(refused.watchedPort.scan(webpBase64)).rejects.toThrow()
+    expect(refused.seen).toEqual([401])
+
+    const down = watched((async () => { throw new Error('ECONNREFUSED') }) as unknown as typeof fetch)
+    await expect(down.watchedPort.scan(webpBase64)).rejects.toThrow()
+    expect(down.seen).toEqual([null])
+  })
+
+  it('an empty image is our mistake and says nothing about the provider', async () => {
+    const p = watched(answering(200, {}).fetchImpl)
+    await expect(p.watchedPort.scan('')).rejects.toThrow()
+    expect(p.seen).toEqual([])
+  })
+})

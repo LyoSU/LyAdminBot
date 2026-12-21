@@ -42,6 +42,13 @@ export interface ArachnidShieldConfig {
   password: string
   endpoint?: string
   timeoutMs?: number
+  /**
+   * Whether the list is reachable, call by call. A failure already reaches the
+   * message's own record, which says one picture went unchecked; it does not say
+   * that every picture has since this morning.
+   */
+  onAnswer?: () => void
+  onFailure?: (failure: { status: number | null }) => void
   /** Injection point for tests. */
   fetchImpl?: typeof fetch
 }
@@ -78,8 +85,19 @@ export class ArachnidShieldPort implements ChildSafetyPort {
    */
   async scan(imageBase64: string): Promise<ChildSafetyScan | null> {
     const bytes = Buffer.from(imageBase64, 'base64')
+    // Ours, not the provider's: says nothing about whether it is reachable.
     if (bytes.byteLength === 0) throw new ArachnidShieldError('empty image')
+    try {
+      const scan = await this.request(imageBase64, bytes)
+      this.config.onAnswer?.()
+      return scan
+    } catch (err) {
+      this.config.onFailure?.({ status: err instanceof ArachnidShieldError ? err.status ?? null : null })
+      throw err
+    }
+  }
 
+  private async request(imageBase64: string, bytes: Buffer): Promise<ChildSafetyScan> {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
     try {

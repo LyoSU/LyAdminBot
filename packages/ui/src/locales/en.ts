@@ -244,7 +244,7 @@ export const en: Locale = {
     arrived_with_spammer_auto: 'joined alongside a spammer, with a similar profile — banned by the bot',
     admin_arrival_ban: 'banned by an admin from the newcomers list',
     csam_hash_match: 'an image matched a database of known child sexual abuse material',
-    csam_moderation_minors: 'sexual content involving minors',
+    csam_moderation_minors: 'the caption looks like sexual content about minors, an admin needs to check',
     llm_refused: 'the automatic check refused to judge this message, so the chat decides'
   },
   reasonFallback: 'suspicious activity',
