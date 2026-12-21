@@ -31,7 +31,7 @@ COPY tools/replay/package.json tools/replay/
 # outage failed every deploy (2026-11-08: the download timed out). The toolchain
 # is installed, used and purged in this one layer, so the image does not grow.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 make g++ \
+ && apt-get install -y --no-install-recommends tini python3 make g++ \
  && pnpm install --frozen-lockfile \
  && apt-get purge -y --auto-remove python3 make g++ \
  && rm -rf /var/lib/apt/lists/*
@@ -42,5 +42,9 @@ ENV NODE_ENV=production
 ENV SESSION_PATH=/data/session
 
 WORKDIR /app/apps/bot
-# node --import tsx = single process, signals reach the shutdown handlers.
+# tini is process 1 and node is not: the kernel ignores a SIGKILL sent to
+# process 1 from inside its own container, and that signal is how loop-watch.ts
+# ends a process whose event loop has hung. It forwards SIGTERM, so the
+# shutdown handlers still run, and exits with node's code.
+ENTRYPOINT ["tini", "--"]
 CMD ["node", "--import", "tsx", "src/main.ts"]

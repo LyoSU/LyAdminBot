@@ -10,8 +10,9 @@
  * It counts its own ticks rather than comparing clocks, so a machine that slept
  * is not mistaken for a loop that hung. The line is written straight to the
  * descriptor: a worker's console goes through the main thread, which is the one
- * not answering. As process 1 of a container without an init the kernel
- * ignores the signal; the line is then what is left, and it repeats.
+ * not answering. The signal needs an init in front of node (tini, see the
+ * Dockerfile): the kernel ignores it when node itself is process 1, and the
+ * line, which repeats, is then all that is left.
  */
 import { Worker } from 'node:worker_threads'
 
