@@ -76,7 +76,7 @@ export interface Locale {
     empty: string
     silent: string
     spoke: (count: number) => string
-    /** Named on a cohort card. */
+    /** Came in beside a confirmed spammer and looks like it. */
     suspect: string
     outcomes: {
       removed: string

@@ -2093,6 +2093,44 @@ describe('recentRestrictionsOf — the notice a removed member can reach', () =>
   })
 })
 
+describe('suspect marks on arrival rows', () => {
+  const at = new Date('2026-12-22T10:00:00Z')
+  const storeWith = (docs: Record<string, unknown>[]) => {
+    const updates: unknown[][] = []
+    const finds: unknown[] = []
+    const store = {
+      arrivals: {
+        updateMany: async (...args: unknown[]) => { updates.push(args) },
+        find: (filter: unknown) => { finds.push(filter); return { toArray: async () => docs } }
+      },
+      markSuspects: MongoStore.prototype.markSuspects,
+      clearSuspectsOf: MongoStore.prototype.clearSuspectsOf,
+      suspectsSince: MongoStore.prototype.suspectsSince
+    } as unknown as MongoStore
+    return { store, updates, finds }
+  }
+
+  it('marks existing rows only, and asks nothing for an empty list', async () => {
+    const { store, updates } = storeWith([])
+    await store.markSuspects(-1, [], 5, at)
+    expect(updates).toEqual([])
+    await store.markSuspects(-1, [7, 8], 5, at)
+    expect(updates).toEqual([[{ _id: { $in: ['-1:7', '-1:8'] } }, { $set: { suspect: { spammerId: 5, at } } }]])
+  })
+
+  it('clears by the spammer the mark was made on', async () => {
+    const { store, updates } = storeWith([])
+    await store.clearSuspectsOf(-1, 5)
+    expect(updates).toEqual([[{ chatId: -1, 'suspect.spammerId': 5 }, { $unset: { suspect: '' } }]])
+  })
+
+  it('reads back what a restart has to know', async () => {
+    const { store, finds } = storeWith([{ chatId: -1, userId: 7, suspect: { spammerId: 5, at } }])
+    expect(await store.suspectsSince(at)).toEqual([{ chatId: -1, userId: 7, spammerId: 5, at }])
+    expect(finds).toEqual([{ 'suspect.at': { $gte: at } }])
+  })
+})
+
 describe('a correction of an account screen speaks for its own account', () => {
   const early = new Date('2026-12-20T10:00:00Z')
   const later = new Date('2026-12-20T11:00:00Z')

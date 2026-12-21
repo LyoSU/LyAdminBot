@@ -3366,6 +3366,38 @@ export class MongoStore {
   }
 
   /**
+   * Mark arrivals as having come in beside `spammerId` and looking like it.
+   * On the arrival row, so a deploy does not forget who is being watched and
+   * the mark goes with the row. Never creates one.
+   */
+  async markSuspects(chatId: number, userIds: readonly number[], spammerId: number, at: Date): Promise<void> {
+    if (userIds.length === 0) return
+    await this.arrivals.updateMany(
+      { _id: { $in: userIds.map((id) => arrivalKey(chatId, id)) as never[] } },
+      { $set: { suspect: { spammerId, at } } }
+    )
+  }
+
+  /** The spammer was cleared, so the marks made on its account go too. */
+  async clearSuspectsOf(chatId: number, spammerId: number): Promise<void> {
+    await this.arrivals.updateMany({ chatId, 'suspect.spammerId': spammerId }, { $unset: { suspect: '' } })
+  }
+
+  /** Every mark made since `since`, read once at boot. The collection holds a week of joins. */
+  async suspectsSince(since: Date): Promise<{ chatId: number; userId: number; spammerId: number; at: Date }[]> {
+    const docs = await this.arrivals.find(
+      { 'suspect.at': { $gte: since } },
+      { projection: { chatId: 1, userId: 1, suspect: 1 } }
+    ).toArray()
+    return docs.map((d) => ({
+      chatId: Number(d['chatId']),
+      userId: Number(d['userId']),
+      spammerId: Number(d['suspect'].spammerId),
+      at: d['suspect'].at as Date
+    }))
+  }
+
+  /**
    * Shadow measurement for carrying a content ban to the chats an account sits
    * silent in: stamps the arrival rows a carry WOULD have reached, and does
    * nothing else.

@@ -90,7 +90,7 @@ import { ArrivalLog, arrivalMessageIds } from './arrival-log.js'
 import { JOIN_LINE_GRACE_MS, JoinWitness } from './join-witness.js'
 import { ReactionTally } from './reaction-tally.js'
 import {
-  arrivalShapeOf, cohortSiblings, COHORT_AUTO_BAN, splitDeleted, COHORT_WINDOW_MS, recordBanTargets, REMOVED_ARRIVAL_OUTCOMES, isShadowCarryAct,
+  arrivalShapeOf, cohortSiblings, COHORT_ACTION, splitDeleted, COHORT_WINDOW_MS, recordBanTargets, REMOVED_ARRIVAL_OUTCOMES, isShadowCarryAct,
   isContentCarryAct, isVoteCarryResolution, chatsJoinedWithin, MULTI_JOIN_MIN_CHATS, MULTI_JOIN_WINDOW_MS
 } from './arrival-cohort.js'
 import { CaptchaGates, memberGone, planRestoredGate, type CaptchaGate } from './captcha-gate.js'
@@ -2418,14 +2418,15 @@ const closeOverruledVote = async (chatId: number, messageId: number, byUserId: n
 }
 
 /**
- * Release whoever was banned only for arriving beside an account that has just
- * been cleared. Each is a correction of its own. Nobody is trusted for it: the
+ * Release whoever was banned, and stop suspecting whoever was marked, only for
+ * arriving beside an account that has just been cleared. Each is a correction of its own. Nobody is trusted for it: the
  * grounds are gone, which is not the same as somebody vouching.
  */
 const liftCohortBans = async (correction: {
   chatId: number; userId: number; byUserId: number; source: 'admin' | 'community_vote'
 }): Promise<void> => {
   const { chatId, userId: spammerId, byUserId, source } = correction
+  await clearCohortSuspects(chatId, spammerId)
   const members = await store.cohortBansOf(chatId, spammerId)
   if (members.length === 0) return
   let lifted = 0
@@ -5740,17 +5741,48 @@ const shadowMetronome = async (chatId: number, userId: number): Promise<void> =>
 }
 
 /**
- * Newcomers named on a cohort card, `chat:user` → until. Read by the message
- * path as `arrived_with_spammer`, so a suspect's first message goes to the
- * stages that read text. In memory: a deploy forgets who was suspected, which
- * costs a nudge on a first message and nothing else.
+ * Newcomers who came in beside a confirmed spammer and look like it,
+ * `chat:user` → the mark. Read by the message path as `arrived_with_spammer`,
+ * so a suspect's first messages are read by the model. Kept on the arrival
+ * rows as well and restored at boot: since 2026-12-22 the mark is all the bot
+ * does about them, so a deploy may not lose it.
  */
-const cohortSuspects = new Map<string, number>()
+const cohortSuspects = new Map<string, { spammerId: number; until: number }>()
 const COHORT_SUSPECTS_MAX = 5000
 
-const isCohortSuspect = (chatId: number, userId: number): boolean => {
-  const until = cohortSuspects.get(`${chatId}:${userId}`)
-  return until !== undefined && until > Date.now()
+const isCohortSuspect = (chatId: number, userId: number): boolean =>
+  (cohortSuspects.get(`${chatId}:${userId}`)?.until ?? 0) > Date.now()
+
+const markCohortSuspects = async (chatId: number, userIds: readonly number[], spammerId: number): Promise<void> => {
+  const now = Date.now()
+  for (const id of userIds) cohortSuspects.set(`${chatId}:${id}`, { spammerId, until: now + COHORT_WINDOW_MS })
+  if (cohortSuspects.size > COHORT_SUSPECTS_MAX) {
+    for (const [key, mark] of cohortSuspects) if (mark.until <= now) cohortSuspects.delete(key)
+  }
+  await store.markSuspects(chatId, userIds, spammerId, new Date(now)).catch((err: unknown) => {
+    log.warn('cohort_mark_unsaved', { chatId, spammerId, error: telegramErrorName(err) })
+  })
+}
+
+/** The spammer was cleared, so nobody is suspected for having come with it. */
+const clearCohortSuspects = async (chatId: number, spammerId: number): Promise<void> => {
+  for (const [key, mark] of cohortSuspects) {
+    if (mark.spammerId === spammerId && key.startsWith(`${chatId}:`)) cohortSuspects.delete(key)
+  }
+  await store.clearSuspectsOf(chatId, spammerId).catch((err: unknown) => {
+    log.warn('cohort_mark_uncleared', { chatId, spammerId, error: telegramErrorName(err) })
+  })
+}
+
+const restoreCohortSuspects = async (): Promise<void> => {
+  const rows = await store.suspectsSince(new Date(Date.now() - COHORT_WINDOW_MS)).catch((err: unknown) => {
+    log.warn('cohort_marks_restore_failed', { error: telegramErrorName(err) })
+    return []
+  })
+  for (const r of rows) {
+    cohortSuspects.set(`${r.chatId}:${r.userId}`, { spammerId: r.spammerId, until: r.at.getTime() + COHORT_WINDOW_MS })
+  }
+  if (rows.length > 0) log.info('cohort_marks_restored', { accounts: rows.length })
 }
 
 /** A card an admin can still answer, by its short key. */
@@ -5769,17 +5801,12 @@ const COHORT_CARD_TTL_MS = 6 * 60 * 60 * 1000
 
 /**
  * An account in this chat is now a confirmed spammer: find the newcomers who
- * came in beside it, look like it, and have not said anything, and ban them
- * with one notice and an undo (`COHORT_AUTO_BAN`), or — with that off — name
- * them to the chat's admins on a card with one "ban them" button.
+ * came in beside it, look like it, and have not said anything, and do what
+ * `COHORT_ACTION` says, which also holds the measurements behind it.
  *
- * Added 2026-09-27 as a card, when a chat's admins were banning such joiners
- * by hand or waiting for them to post. Made automatic 2026-10-31 on the
- * measurement in `COHORT_AUTO_BAN`: 71 % of the matched were punished anyway,
- * 15 of 784 ever posted a clean message, none became a regular, and the card
- * was answered "ban all" every time. Every ban is its own decision row
- * (`cohort_auto`), so each has its "Why?" and its undo, and an undo is an
- * override — which is how a wrong cohort would show up.
+ * A mark is silent in the chat: nothing was done to anybody, and naming them
+ * would accuse people who may be ordinary newcomers. The arrivals screen shows
+ * it to the admins, who can ban from there.
  *
  * Accounts Telegram already deleted are removed without being named anywhere.
  */
@@ -5839,10 +5866,10 @@ const surfaceCohort = async (chatId: number, spammer: { id: number; displayName:
   }
   const locale = resolveLocale((groupDoc as { settings?: { locale?: string } } | null)?.settings?.locale)
 
-  if (COHORT_AUTO_BAN) {
-    const { deleted, live } = splitDeleted(members.map((userId) => ({ userId, deleted: deletedIds.has(userId) })))
+  const { deleted, live } = splitDeleted(members.map((userId) => ({ userId, deleted: deletedIds.has(userId) })))
+  if (COHORT_ACTION !== 'card') {
     const banned: { deleted: number[]; live: number[] } = { deleted: [], live: [] }
-    for (const [kind, ids] of [['deleted', deleted], ['live', live]] as const) {
+    for (const [kind, ids] of [['deleted', deleted], ['live', COHORT_ACTION === 'ban' ? live : []]] as const) {
       for (const userId of ids) {
         const done = await banNewcomer(chatId, userId, {
           ruleId: 'cohort_auto', reasonCode: 'arrived_with_spammer_auto',
@@ -5855,8 +5882,13 @@ const surfaceCohort = async (chatId: number, spammer: { id: number; displayName:
     log.info('cohort_auto', {
       chatId, spammerId: spammer.id, matched: members.length,
       deleted: banned.deleted.length, banned: banned.live.length,
-      failed: members.length - banned.deleted.length - banned.live.length
+      marked: COHORT_ACTION === 'mark' ? live.length : 0,
+      failed: deleted.length - banned.deleted.length + (COHORT_ACTION === 'ban' ? live.length - banned.live.length : 0)
     })
+    if (COHORT_ACTION === 'mark') {
+      await markCohortSuspects(chatId, live, spammer.id)
+      return
+    }
     // The deleted are nobody to tell the chat about.
     if (banned.live.length === 0) return
     const key = (++cohortCardSeq).toString(36)
@@ -5873,10 +5905,7 @@ const surfaceCohort = async (chatId: number, spammer: { id: number; displayName:
     return
   }
 
-  for (const id of members) cohortSuspects.set(`${chatId}:${id}`, now + COHORT_WINDOW_MS)
-  if (cohortSuspects.size > COHORT_SUSPECTS_MAX) {
-    for (const [key, until] of cohortSuspects) if (until <= now) cohortSuspects.delete(key)
-  }
+  await markCohortSuspects(chatId, members, spammer.id)
   const key = (++cohortCardSeq).toString(36)
   cohortCards.set(key, { chatId, spammerId: spammer.id, userIds: members, expiresAt: now + COHORT_CARD_TTL_MS })
   const view = cohortCard(locale, chatId, key,
@@ -6024,7 +6053,7 @@ const answerCohortCard = async (
     return null
   }
   if (act !== 'ban') {
-    for (const id of card.userIds) cohortSuspects.delete(`${chatId}:${id}`)
+    await clearCohortSuspects(chatId, card.spammerId)
     log.info('cohort_kept', { chatId, by: admin.id, members: card.userIds.length })
     await tgEditMessage({ chatId, message: cardMessageId, text: viewHtml(groupLoc.cohort.kept(adminLabel)) })
       .catch(() => { /* gone */ })
@@ -10021,6 +10050,7 @@ const main = async (): Promise<void> => {
   // find its gate in memory, or the consequence settled below could still
   // punish somebody who just answered.
   const restoredGates = await restoreCaptchaGates()
+  await restoreCohortSuspects()
   const bootedAt = Date.now()
 
   let handledFirst = false

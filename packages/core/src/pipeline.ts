@@ -2931,7 +2931,19 @@ const evaluateCapped = async (
   const pictureUnderFloor = unreadPicture && scorePSpam < LLM_GREY_LOW
   if (pictureUnderFloor) meta['unreadPicture'] = true
 
+  /**
+   * Came in beside a spammer and looks like it: the first messages are read,
+   * whatever they score. That reading is what replaced the ban on arrival
+   * (2026-12-22), so it may not depend on the score reaching the grey floor or
+   * on a clearance given to an earlier message. It adds no authority: what
+   * comes of the answer goes through every cap below. A message too short to
+   * read never gets here; the mark's weight counts towards the captcha there.
+   */
+  const suspectSpeaks = input.user.arrivedWithSpammer === true && isStrangerHere(signals)
+  if (suspectSpeaks) meta['suspectRead'] = true
+
   const needsReader = inGreyZone ||
+    suspectSpeaks ||
     silencedByStanding ||
     guestDelivery ||
     (scorePSpam > LLM_GREY_HIGH && (!decisive || unearnedEnforcement)) ||
@@ -2966,7 +2978,7 @@ const evaluateCapped = async (
    */
   const clearedAgo = input.enrichment.llmClearedAgoMs ?? null
   const nothingNewToRead = inGreyZone && !silencedByStanding && !decisive && !guestDelivery &&
-    foreignScript === null && !unreadPicture && !strangerNamesSum &&
+    foreignScript === null && !unreadPicture && !strangerNamesSum && !suspectSpeaks &&
     !somethingNewToRead(signals) &&
     clearedAgo !== null && clearedAgo >= 0 && clearedAgo <= LLM_CLEARANCE_TTL_MS
   if (nothingNewToRead) {

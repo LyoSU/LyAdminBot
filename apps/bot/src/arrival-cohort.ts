@@ -236,9 +236,26 @@ export interface CohortArrival {
 }
 
 /**
- * Whether the bot bans a confirmed spammer's silent look-alikes itself, with
- * an undo, instead of asking the admins first. Flip to `false` to bring back
- * the card ("N similar newcomers — ban / keep") with nothing else changed.
+ * What the bot does with a confirmed spammer's silent look-alikes.
+ *
+ * - `mark`: nobody is touched. The account is a suspect for `COHORT_WINDOW_MS`,
+ *   what it writes first is read by the model (`arrived_with_spammer`), and the
+ *   arrivals screen shows the admins who is marked.
+ * - `card`: a card in the chat, "N similar newcomers — ban / keep".
+ * - `ban`: a ban with an undo.
+ *
+ * `mark` since 2026-12-22. The ban rested on the 71 % below, which counts
+ * look-alikes that spoke up within hours together with those that never did.
+ * Among those still silent after 12 hours about 30 % were punished later,
+ * against 20 % of newcomers who look nothing like the spammer. In the 14 days
+ * to 2026-12-21 it banned 391 accounts, 345 of them with nothing known either
+ * way. What the mark gives up, over 7 days of arrivals: 1273 silent
+ * look-alikes, 389 of them with a later row, all but about 30 of those acted
+ * on by the ordinary pipeline at once, the last 38 hours after the mark would
+ * have been set. Those the ban had already removed could not write, so what
+ * they would have written is not in these numbers.
+ *
+ * The history of the ban:
  *
  * Until 2026-10-31 this was a card, on the reasoning that they had done
  * nothing and resembling a spammer is a reason to ask. A read-only replay of
@@ -250,7 +267,7 @@ export interface CohortArrival {
  * hour sample was "ban all" — the card cost an admin a tap for an answer that
  * never varied, and the wait is when the batch posts its advert.
  */
-export const COHORT_AUTO_BAN = true
+export const COHORT_ACTION: 'mark' | 'card' | 'ban' = 'mark'
 
 /**
  * Splits a cohort by whether Telegram already deleted the account. A deleted
@@ -266,10 +283,9 @@ export const splitDeleted = (
 
 /**
  * The newcomers who came into a chat beside an account now confirmed as a
- * spammer and look like it — the candidates `surfaceCohort` bans (see
- * `COHORT_AUTO_BAN` for the measurement), or puts on a card when that is off.
- * Resembling a spammer is not a finding about the account, so the ban is
- * undoable, and an admin's undo (outcome `restored`) takes the account out of
+ * spammer and look like it — the candidates `surfaceCohort` acts on (see
+ * `COHORT_ACTION`). Resembling a spammer is not a finding about the account,
+ * so by default it only gets its first messages read, and an admin's undo (outcome `restored`) takes the account out of
  * every later cohort.
  *
  * Only arrivals the bot had never seen speak anywhere, and not already taken

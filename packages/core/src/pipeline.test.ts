@@ -3832,6 +3832,53 @@ describe('evaluateMessage — content-confirmation cap (2026-07-30 FP)', () => {
     })
   })
 
+  describe('a newcomer marked for having come in beside a spammer', () => {
+    const plain = { text: 'сьогодні в центрі знову довго не було світла, а у вас як справи з цим' }
+    const marked = { ...newcomer, arrivedWithSpammer: true }
+    const reader = (pSpam: number) => {
+      const read: unknown[] = []
+      return { read, port: { classify: async (input: unknown) => {
+        read.push(input)
+        return { pSpam, reasonCode: pSpam > 0.5 ? 'job_scam' : 'legit_conversation', evidence: null }
+      } } }
+    }
+    const cleared = { llmClearedAgoMs: 60_000 }
+
+    it('is read by the model even after a clearance the same day; an unmarked one is not', async () => {
+      const a = reader(0.05)
+      const v = await evaluateMessage(makeInput({ msg: plain, user: marked, enrichment: cleared }), { llm: a.port as never })
+      expect(a.read).toHaveLength(1)
+      expect(v.meta['suspectRead']).toBe(true)
+      expect(v.action).toBe('none')
+      const b = reader(0.05)
+      const w = await evaluateMessage(makeInput({ msg: plain, user: newcomer, enrichment: cleared }), { llm: b.port as never })
+      expect(b.read).toHaveLength(0)
+      expect(w.meta).not.toHaveProperty('suspectRead')
+    })
+
+    it('is never enforced on for the mark alone, when no reader answered', async () => {
+      for (const llm of [undefined, { classify: async () => null }]) {
+        const v = await evaluateMessage(makeInput({ msg: plain, user: marked }), llm ? { llm: llm as never } : {})
+        expect(isEnforcementAction(v.action)).toBe(false)
+      }
+    })
+
+    it('stops being singled out once the account has a history here', async () => {
+      const { read, port } = reader(0.05)
+      const v = await evaluateMessage(
+        makeInput({ msg: plain, user: { ...marked, messagesInChat: 60, messagesGlobal: 400 } }), { llm: port as never })
+      expect(v.meta).not.toHaveProperty('suspectRead')
+      expect(read).toHaveLength(0)
+    })
+
+    it('does not send a wordless message to the model', async () => {
+      const { read, port } = reader(0.97)
+      const v = await evaluateMessage(makeInput({ msg: { text: '💗' }, user: marked }), { llm: port as never })
+      expect(read).toHaveLength(0)
+      expect(isEnforcementAction(v.action)).toBe(false)
+    })
+  })
+
   it('keeps the discount when the profile carries no charge', async () => {
     const v = await evaluateMessage(makeInput({
       msg: { text: '💗' },
