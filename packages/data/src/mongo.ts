@@ -454,6 +454,45 @@ export const ensureUniqueIndex = async (
   }
 }
 
+/**
+ * Drop a unique index a wider key has taken over from — and only once the
+ * wider one is really there. Until it goes the old key still refuses the rows
+ * the new one exists to admit. Never throws: see `ensureUniqueIndex`.
+ */
+export const dropReplacedIndex = async (
+  collection: Collection<Document>, replacement: Document, replaced: Document
+): Promise<void> => {
+  try {
+    const indexes = await collection.indexes()
+    const find = (key: Document): (typeof indexes)[number] | undefined =>
+      indexes.find((index) => JSON.stringify(index.key) === JSON.stringify(key))
+    const old = find(replaced)
+    if (old === undefined || find(replacement)?.unique !== true) return
+    await collection.dropIndex(old.name as string)
+  } catch (err) {
+    console.warn(`[mongo] ${collection.collectionName}: replaced index kept (${(err as Error).message})`)
+  }
+}
+
+/**
+ * Which decisions a set of corrections overturned. Message 0 is shared by
+ * every account screen in a chat, so there a correction speaks for its own
+ * account only, and only for what was decided before it.
+ */
+const overturnedBy = (labels: readonly Document[]): (decision: Document) => boolean => {
+  const messages = new Set<string>()
+  const screens = new Map<string, number>()
+  for (const l of labels) {
+    if (Number(l['messageId']) !== 0) messages.add(`${String(l['chatId'])}:${String(l['messageId'])}`)
+    else screens.set(`${String(l['chatId'])}:${String(l['userId'])}`, writtenAt(l))
+  }
+  return (d) => {
+    if (Number(d['messageId']) !== 0) return messages.has(`${String(d['chatId'])}:${String(d['messageId'])}`)
+    const at = screens.get(`${String(d['chatId'])}:${String(d['userId'])}`)
+    return at !== undefined && at >= writtenAt(d)
+  }
+}
+
 /** Reason codes a carried ban is written under: a content ban and a vote-confirmed one. */
 const CARRIED_BAN_REASON_CODES = ['content_ban_elsewhere', 'vote_ban_elsewhere']
 /** Sender-removing actions — the ones that take the account out of the room. */
@@ -802,7 +841,12 @@ export class MongoStore {
      * whole corpus for judging a calibration change, so a double-counted false
      * positive moves production weights twice.
      */
-    await ensureUniqueIndex(this.feedback, 'chatId', 'messageId')
+    // By account too since 2026-12-21: every ban at the door is written under
+    // message 0, so the pair alone kept one correction per chat for all of them
+    // — 17 of 22 reversed that fortnight left no trace. A real message has one
+    // author, so for those the key still means "one message, one label".
+    await ensureUniqueIndex(this.feedback, 'chatId', 'messageId', 'userId')
+    await dropReplacedIndex(this.feedback, { chatId: 1, messageId: 1, userId: 1 }, { chatId: 1, messageId: 1 })
     await ensureUniqueIndex(this.labels, 'chatId', 'messageId')
     await ensureTtlIndex(this.labels, { createdAt: 1 }, LABEL_TTL_DAYS * 86400)
     await ensureTtlIndex(this.llmCache, { createdAt: 1 }, LLM_CACHE_TTL_DAYS * 86400)
@@ -2739,10 +2783,14 @@ export class MongoStore {
   }
 
   /** Close atomically — only one caller wins, so resolution actions run once. */
-  async closeVote(chatId: number, messageId: number, outcome: 'spam' | 'ham'): Promise<boolean> {
+  async closeVote(
+    chatId: number, messageId: number, outcome: 'spam' | 'ham',
+    /** Set when no ballot closed it, so a count of what chats answered can leave it out. */
+    closedBy?: 'admin_override'
+  ): Promise<boolean> {
     const result = await this.votes.updateOne(
       { chatId, messageId, status: 'open' },
-      { $set: { status: outcome, closedAt: new Date() } }
+      { $set: { status: outcome, closedAt: new Date(), ...(closedBy === undefined ? {} : { closedBy }) } }
     )
     return result.modifiedCount === 1
   }
@@ -2893,10 +2941,11 @@ export class MongoStore {
      *
      * Keyed on the message rather than on (message, admin): the unit of truth is
      * "this message was not spam", and two admins agreeing is not two mistakes.
+     * The account is in the key for message 0, which every screen shares.
      * `$setOnInsert` keeps `createdAt` at the FIRST correction — the honest
      * timestamp for when we learned we were wrong.
      */
-    await this.feedback.updateOne({ chatId: params.chatId, messageId: params.messageId }, {
+    await this.feedback.updateOne({ chatId: params.chatId, messageId: params.messageId, userId: params.userId }, {
       $setOnInsert: { createdAt: new Date() },
       $set: {
         kind: 'override_not_spam',
@@ -2904,6 +2953,7 @@ export class MongoStore {
         chatId: params.chatId,
         messageId: params.messageId,
         userId: params.userId,
+        updatedAt: new Date(),
         adminId: params.adminId,
         decidedBy: params.verdict.decidedBy,
         ruleId: params.verdict.ruleId,
@@ -3120,7 +3170,10 @@ export class MongoStore {
       userId,
       action: { $in: ['kick', 'mute', 'ban'] },
       'execution.applied': true,
-      messageId: { $ne: exceptMessageId }
+      messageId: { $ne: exceptMessageId },
+      // A ballot's mute is on record for its undo (2026-12-21), not as a new
+      // ground for making a channel's next ban permanent.
+      'meta.votedMute': { $ne: true }
     }, { projection: { _id: 1 } })
     return prior !== null
   }
@@ -3161,7 +3214,7 @@ export class MongoStore {
     const docs = await this.decisions.find(
       { chatId, action: { $in: [...CHAT_ACTIONS] }, 'execution.applied': true },
       {
-        projection: { userId: 1, messageId: 1, action: 1, reasonCode: 1, createdAt: 1 },
+        projection: { chatId: 1, userId: 1, messageId: 1, action: 1, reasonCode: 1, createdAt: 1 },
         sort: { createdAt: -1 },
         limit
       }
@@ -3169,16 +3222,16 @@ export class MongoStore {
     if (docs.length === 0) return []
     const labels = await this.feedback.find(
       { chatId, messageId: { $in: docs.map((d) => d['messageId']) } },
-      { projection: { messageId: 1 } }
+      { projection: { chatId: 1, messageId: 1, userId: 1, createdAt: 1, updatedAt: 1 } }
     ).toArray()
-    const overturned = new Set(labels.map((l) => Number(l['messageId'])))
+    const overturned = overturnedBy(labels)
     return docs.map((d) => ({
       userId: Number(d['userId']),
       messageId: Number(d['messageId']),
       action: d['action'] as ChatAction['action'],
       reasonCode: String(d['reasonCode'] ?? 'unknown'),
       at: d['createdAt'] instanceof Date ? d['createdAt'] : new Date(0),
-      overturned: overturned.has(Number(d['messageId']))
+      overturned: overturned(d)
     }))
   }
 
@@ -3225,11 +3278,14 @@ export class MongoStore {
   }
 
   /**
-   * Somebody other than this bot banned or restricted an account (2026-11-22).
+   * Somebody other than this bot banned or restricted an account (2026-11-22):
+   * the one record of spam the pipeline missed that does not depend on anybody
+   * pressing a report button. Ids, the kind and the time only.
    *
-   * A measurement, read by nothing in the pipeline: the one record of spam the
-   * pipeline missed that does not depend on anybody pressing a report button.
-   * Ids, the kind and the time only.
+   * Since 2026-12-21 also read by a chat's "not spam", which may not lift a
+   * sentence an admin passed after ours (`removedByAdminSince`). For that the
+   * bot's own commands are written here too, marked `via`: Telegram reports
+   * those as this bot's act, so nothing else says a person asked for them.
    */
   async recordRemoval(removal: {
     chatId: number
@@ -3238,6 +3294,7 @@ export class MongoStore {
     actorIsBot: boolean
     kind: 'kicked' | 'restricted'
     at: Date
+    via?: 'command'
   }): Promise<void> {
     await this.removals.insertOne({
       chatId: removal.chatId,
@@ -3245,7 +3302,8 @@ export class MongoStore {
       actorId: removal.actorId,
       actorIsBot: removal.actorIsBot,
       kind: removal.kind,
-      at: removal.at
+      at: removal.at,
+      ...(removal.via === undefined ? {} : { via: removal.via })
     })
   }
 
@@ -3476,7 +3534,7 @@ export class MongoStore {
    */
   async carriedContentBans(
     userId: number, fromChatId: number
-  ): Promise<{ chatId: number; messageId: number; reasonCode: string }[]> {
+  ): Promise<{ chatId: number; messageId: number; reasonCode: string; at: Date | null }[]> {
     const docs = await this.decisions.find(
       {
         userId, reasonCode: { $in: CARRIED_BAN_REASON_CODES }, action: 'ban',
@@ -3484,7 +3542,7 @@ export class MongoStore {
       },
       { projection: { chatId: 1, messageId: 1, reasonCode: 1, createdAt: 1 }, sort: { createdAt: -1 } }
     ).toArray()
-    const out: { chatId: number; messageId: number; reasonCode: string }[] = []
+    const out: { chatId: number; messageId: number; reasonCode: string; at: Date | null }[] = []
     const seen = new Set<number>()
     for (const d of docs) {
       const chatId = Number(d['chatId'])
@@ -3495,10 +3553,70 @@ export class MongoStore {
         { sort: { createdAt: -1 }, projection: { _id: 1 } }
       )
       if (last !== null && String(last['_id']) === String(d['_id'])) {
-        out.push({ chatId, messageId: Number(d['messageId'] ?? 0), reasonCode: String(d['reasonCode']) })
+        out.push({
+          chatId, messageId: Number(d['messageId'] ?? 0), reasonCode: String(d['reasonCode']),
+          at: d['createdAt'] instanceof Date ? d['createdAt'] : null
+        })
       }
     }
     return out
+  }
+
+  /**
+   * Accounts the bot banned in this chat for having arrived beside `spammerId`,
+   * where that is still the last thing done to them there. A cohort ban rests on
+   * the spammer being one, so it falls with that finding. An admin's own cohort
+   * ban has another reason code and is not listed; neither is one already
+   * corrected, so a second tap or two bans naming each other end the walk.
+   * Served by `chat_actions`.
+   */
+  async cohortBansOf(chatId: number, spammerId: number): Promise<number[]> {
+    const docs = await this.decisions.find(
+      {
+        chatId, reasonCode: 'arrived_with_spammer_auto', action: 'ban',
+        'meta.spammerId': spammerId, 'execution.applied': true
+      },
+      { projection: { chatId: 1, messageId: 1, userId: 1, createdAt: 1 }, sort: { createdAt: -1 } }
+    ).toArray()
+    if (docs.length === 0) return []
+    const overturned = overturnedBy(await this.feedback.find(
+      { chatId, messageId: 0, userId: { $in: docs.map((d) => d['userId']) } },
+      { projection: { chatId: 1, messageId: 1, userId: 1, createdAt: 1, updatedAt: 1 } }
+    ).toArray())
+    const out: number[] = []
+    const seen = new Set<number>()
+    for (const d of docs) {
+      const userId = Number(d['userId'])
+      if (seen.has(userId)) continue
+      seen.add(userId)
+      if (overturned(d)) continue
+      const last = await this.decisions.findOne(
+        { chatId, userId, action: { $in: REMOVAL_ACTIONS }, 'execution.applied': true },
+        { sort: { createdAt: -1 }, projection: { _id: 1 } }
+      )
+      if (last !== null && String(last['_id']) === String(d['_id'])) out.push(userId)
+    }
+    return out
+  }
+
+  /** When `getDecision`'s row was written; null when there is none. */
+  async decidedAt(chatId: number, messageId: number, userId: number): Promise<Date | null> {
+    const doc = await this.decisions.findOne(
+      messageId === 0 ? { chatId, messageId, userId, action: { $ne: 'none' } } : { chatId, messageId },
+      { sort: { createdAt: -1 }, projection: { createdAt: 1 } }
+    )
+    return doc?.['createdAt'] instanceof Date ? doc['createdAt'] : null
+  }
+
+  /**
+   * Whether a person banned or restricted this account here after `since`, in
+   * Telegram or with one of the bot's commands. Served by the TTL collection's
+   * small size: a week or two of one row per hand removal.
+   */
+  async removedByAdminSince(chatId: number, userId: number, since: Date): Promise<boolean> {
+    return await this.removals.countDocuments(
+      { chatId, userId, actorIsBot: false, at: { $gt: since } }, { limit: 1 }
+    ) > 0
   }
 
   /** Arrivals in one chat since `since`, newest first. Served by `arrivals_by_chat`. */
@@ -3577,9 +3695,9 @@ export class MongoStore {
     if (docs.length === 0) return []
     const labels = await this.feedback.find(
       { $or: docs.map((d) => ({ chatId: d['chatId'], messageId: d['messageId'] })) },
-      { projection: { chatId: 1, messageId: 1 } }
+      { projection: { chatId: 1, messageId: 1, userId: 1, createdAt: 1, updatedAt: 1 } }
     ).toArray()
-    const overturned = new Set(labels.map((l) => `${String(l['chatId'])}:${String(l['messageId'])}`))
+    const overturned = overturnedBy(labels)
     return docs.map((d) => ({
       chatId: Number(d['chatId']),
       messageId: Number(d['messageId']),
@@ -3588,7 +3706,7 @@ export class MongoStore {
       decidedBy: String(d['decidedBy'] ?? 'error'),
       reasonCode: String(d['reasonCode'] ?? 'unknown'),
       at: d['createdAt'] instanceof Date ? d['createdAt'] : new Date(0),
-      overturned: overturned.has(`${String(d['chatId'])}:${String(d['messageId'])}`)
+      overturned: overturned({ ...d, userId })
     }))
   }
 }

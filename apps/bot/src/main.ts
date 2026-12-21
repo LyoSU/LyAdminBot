@@ -101,6 +101,7 @@ import { DuplicateTally } from './duplicate-tally.js'
 import { getUsersEach } from './users-each.js'
 import { startLoopWatch } from './loop-watch.js'
 import { FolderGates } from './folder-gate.js'
+import { adminHolds, sentenceOwner, votedVerdict, type SentenceAnswer } from './restitution.js'
 import { carriesMoreThanText, isOnlyCommand, parseCommand } from './command.js'
 import { isEphemeralCommand } from './ephemeral-commands.js'
 import { parseReportTarget } from './report-target.js'
@@ -2121,6 +2122,8 @@ const learnFromAutoVerdict = async (verdict: Verdict, text: string, chatId: numb
 interface VoteEnforcement {
   deleted: boolean
   muted: boolean
+  /** A heavier sentence already stood, so `muted` wrote nothing of ours. */
+  stood: boolean
   /** The silence asked for — see `voteMuteSeconds`. */
   muteSeconds: number
 }
@@ -2258,8 +2261,10 @@ firstRuling = true): Promise<VoteEnforcement> => {
       priorSpam: priorRulings?.spam ?? 0, priorHam: priorRulings?.ham ?? 0, muteSeconds
     })
   }
+  let stood = false
   const muted = await moderationActions.mute(vote.chatId, vote.targetUserId, muteSeconds)
     .then((wrote) => {
+      stood = wrote === 'stands'
       // The count this change is read by: how many ballots close over an account already banned.
       if (wrote === 'stands') log.info('vote_mute_stood', { chatId: vote.chatId, userId: vote.targetUserId, messageId: vote.messageId })
       return true
@@ -2315,7 +2320,7 @@ firstRuling = true): Promise<VoteEnforcement> => {
    * already used. The removal and the mute still stand on a wordless ballot;
    * the durable counter does not.
    */
-  if (!firstRuling) return { deleted, muted, muteSeconds }
+  if (!firstRuling) return { deleted, muted, stood, muteSeconds }
   const hasContent = voteMayRecordDetection(vote.learnText)
   if (hasContent) {
     await store.recordSpamDetection(vote.chatId, vote.targetUserId)
@@ -2363,7 +2368,7 @@ firstRuling = true): Promise<VoteEnforcement> => {
     decidedBy: decided?.decidedBy, reasonCode: decided?.reasonCode
   }).catch(() => { /* the ruling is enforced; the record is best-effort */ })
 
-  return { deleted, muted, muteSeconds }
+  return { deleted, muted, stood, muteSeconds }
 }
 
 /**
@@ -2381,6 +2386,63 @@ firstRuling = true): Promise<VoteEnforcement> => {
  * authority the community vote only has when an admin voted in it, and its
  * caller decides that.
  */
+/**
+ * Whether the sentence on an account is an admin's rather than ours.
+ *
+ * Two readings, because neither sees everything. Telegram names whoever holds
+ * the member, but an admin's /banan is this bot's act there. The record of
+ * hand removals has the command, and stands in when the lookup fails; a
+ * removal older than our verdict is one ours replaced.
+ */
+const heldByAdmin = async (chatId: number, userId: number, since: Date | null): Promise<boolean> => {
+  const answer = await gateway.tg.getChatMember({ chatId, userId }).catch(() => undefined)
+  const recorded = since !== null && await store.removedByAdminSince(chatId, userId, since).catch(() => false)
+  return adminHolds(sentenceOwner(answer as SentenceAnswer, selfId), recorded)
+}
+
+/** Put an admin's command on record as their act — see `heldByAdmin`. */
+const noteAdminSentence = (chatId: number, userId: number, by: number, kind: 'kicked' | 'restricted'): void => {
+  void store.recordRemoval({
+    chatId, userId, actorId: by, actorIsBot: false, kind, at: new Date(), via: 'command'
+  }).catch(() => { /* Telegram's own answer is the other reading */ })
+}
+
+/** End the vote an admin's "not spam" has settled, and take its question down. */
+const closeOverruledVote = async (chatId: number, messageId: number, byUserId: number): Promise<void> => {
+  if (!(await store.closeVote(chatId, messageId, 'ham', 'admin_override').catch(() => false))) return
+  log.info('vote_overruled', { chatId, messageId, by: byUserId })
+  const prompt = (await store.getVote(chatId, messageId).catch(() => null))?.['promptMessageId']
+  if (typeof prompt === 'number') {
+    await gateway.tg.deleteMessagesById(chatId, [prompt]).catch(() => { /* already gone */ })
+  }
+}
+
+/**
+ * Release whoever was banned only for arriving beside an account that has just
+ * been cleared. Each is a correction of its own. Nobody is trusted for it: the
+ * grounds are gone, which is not the same as somebody vouching.
+ */
+const liftCohortBans = async (correction: {
+  chatId: number; userId: number; byUserId: number; source: 'admin' | 'community_vote'
+}): Promise<void> => {
+  const { chatId, userId: spammerId, byUserId, source } = correction
+  const members = await store.cohortBansOf(chatId, spammerId)
+  if (members.length === 0) return
+  let lifted = 0
+  let kept = 0
+  for (const userId of members) {
+    // Asked whichever way the correction came: the admin's word was about the
+    // one account, and a colleague may have banned this one by hand since.
+    if (await heldByAdmin(chatId, userId, await store.decidedAt(chatId, 0, userId).catch(() => null))) {
+      kept++
+      continue
+    }
+    const result = await restoreFalsePositive({ chatId, messageId: 0, userId, byUserId, source }).catch(() => null)
+    if (result?.lifted === true) lifted++
+  }
+  log.info('cohort_lifted', { chatId, spammerId, by: byUserId, source, members: members.length, lifted, kept })
+}
+
 /**
  * Whether the restitution a correction PROMISES actually landed.
  *
@@ -2433,14 +2495,21 @@ const restoreFalsePositive = async (params: {
   // message we never acted on is still a person's answer about that text.
   // After a restart the in-memory text is gone; the decision record still has
   // its preview for another fortnight.
-  const labelText = params.labelText ?? params.learnText ??
-    await store.getDecisionText(params.chatId, params.messageId).catch(() => null)
+  // Message 0 is every account screen's, so its text would be somebody else's.
+  const labelText = params.labelText ?? params.learnText ?? (params.messageId === 0
+    ? null
+    : await store.getDecisionText(params.chatId, params.messageId).catch(() => null))
   if (labelText) {
     await store.recordLabel({
       chatId: params.chatId, messageId: params.messageId, userId: params.userId,
       label: 'ham', source: params.source === 'admin' ? 'admin_override' : 'community_vote',
       text: labelText, decidedBy: verdict?.decidedBy, reasonCode: verdict?.reasonCode
     }).catch(() => { /* best-effort, like the override record below */ })
+  }
+  // An admin has answered the question a vote was still asking; left open, late
+  // ballots could mute the person the admin has just cleared.
+  if (params.source === 'admin' && params.messageId !== 0) {
+    await closeOverruledVote(params.chatId, params.messageId, params.byUserId)
   }
   /**
    * A chat may only undo what WE did. See `needsRestitution`: the calls below
@@ -2534,7 +2603,15 @@ const restoreFalsePositive = async (params: {
    * nobody, the only thing they can lift is somebody else's decision.
    */
   let lifted = true
-  if (restitutionLiftsRestrictions(verdict)) {
+  // An admin's button outranks whoever passed the sentence; a ballot does not.
+  const heldBack = params.source === 'community_vote' && restitutionLiftsRestrictions(verdict) &&
+    await heldByAdmin(params.chatId, params.userId,
+      await store.decidedAt(params.chatId, params.messageId, params.userId).catch(() => null))
+  if (heldBack) {
+    log.info('restore_kept_admin_sentence', {
+      chatId: params.chatId, userId: params.userId, messageId: params.messageId, by: params.byUserId
+    })
+  } else if (restitutionLiftsRestrictions(verdict)) {
     // Either call succeeding is enough: only one of the two restrictions was
     // ever in place, and the other one failing means "there was nothing there",
     // not "we could not". Both failing is the case worth reporting — the person
@@ -2564,10 +2641,12 @@ const restoreFalsePositive = async (params: {
   // A vote-confirmed carry (`vote_ban_elsewhere`) rests on a ruling whose own
   // enforcement was a mute, so a mute withdrawn here withdraws it too.
   if (verdict && removesSender(verdict.action)) {
-    void store.noteArrivalOutcome(params.chatId, params.userId, 'restored').catch(() => { /* no row is fine */ })
-    void liftCarriedBans({
-      fromChatId: params.chatId, userId: params.userId, byUserId: params.byUserId, source: params.source
-    }).catch(() => { /* best-effort */ })
+    if (!heldBack) {
+      void store.noteArrivalOutcome(params.chatId, params.userId, 'restored').catch(() => { /* no row is fine */ })
+    }
+    const correction = { userId: params.userId, byUserId: params.byUserId, source: params.source }
+    void liftCarriedBans({ fromChatId: params.chatId, ...correction }).catch(() => { /* best-effort */ })
+    void liftCohortBans({ chatId: params.chatId, ...correction }).catch(() => { /* best-effort */ })
   }
   // Give the standing back. Enforcing debited it, and the debit withholds the
   // benefit of the doubt — leaving it in place after a correction would let one
@@ -3211,6 +3290,7 @@ const adminMute = async (
   const ok = await moderationActions.mute(chat.id, target.id, seconds, { replace: true })
     .then(() => true).catch(() => false)
   if (!ok) return false
+  noteAdminSentence(chat.id, target.id, caller.id, 'restricted')
   // A pending captcha's button clears every restriction, this mute included —
   // the target could undo an admin's /banan with one tap (2026-09-23 review).
   await dropGate(chat.id, target.id, 'banan')
@@ -3277,6 +3357,9 @@ const issueWarning = async (
         return false
       })
     if (acted) {
+      if (settings.action !== 'kick') {
+        noteAdminSentence(chat.id, target.id, params.by, settings.action === 'mute' ? 'restricted' : 'kicked')
+      }
       await store.clearWarnings(chat.id, target.id).catch(() => { /* lapses on its own */ })
       log.info('warn_limit', { chatId: chat.id, userId: target.id, action: settings.action, limit: settings.limit })
       await post({ text: locale.warn.limitReached(name, settings.limit, locale.warn.actions[settings.action]), buttons: [] })
@@ -4446,7 +4529,8 @@ const handleReport = async (message: Message, chat: Chat, reporter: Reporter, ar
       ruleId: 'admin_report', signals: [], reasonCode: 'admin_report',
       reasonEvidence: textPreview || null, meta: {}
     }
-    rememberVerdict(chat.id, replied.id, verdict)
+    const kept = restitutableVerdict(verdict, { stood: enforced.stood, captchaRequired: false })
+    rememberVerdict(chat.id, replied.id, kept)
     /**
      * Written down, not only remembered. Until 2026-10-14 this verdict lived in
      * the in-process cache alone, so a restart within the ten-minute notice
@@ -4457,7 +4541,7 @@ const handleReport = async (message: Message, chat: Chat, reporter: Reporter, ar
      */
     await store.recordDecision({
       chatId: chat.id, userId: target.id, messageId: replied.id, textPreview,
-      verdict,
+      verdict: kept,
       quiet: reportPolicy.quietMode === true,
       execution: {
         applied: enforced.muted, deleted: enforced.deleted, skippedReason: null,
@@ -5520,12 +5604,13 @@ const liftCarriedBans = async (correction: {
   const carried = await store.carriedContentBans(userId, fromChatId)
   if (carried.length === 0) return
   // An admin of the target room who banned the account by hand is not undone
-  // from another room either; that removal leaves no decision row, only this.
+  // from another room either. The arrivals screen marks its own bans here;
+  // any other hand ban is read by `heldByAdmin`.
   const since = new Date(Date.now() - ARRIVAL_TTL_DAYS * 86400_000)
   const byAdmin = new Set((await store.arrivalsOf(userId, since).catch(() => []))
     .filter((a) => a.outcome === 'banned_by_admin').map((a) => a.chatId))
-  for (const { chatId, messageId, reasonCode } of carried) {
-    if (byAdmin.has(chatId)) {
+  for (const { chatId, messageId, reasonCode, at } of carried) {
+    if (byAdmin.has(chatId) || await heldByAdmin(chatId, userId, at)) {
       log.info('carried_ban_kept', { from: fromChatId, chatId, userId, reason: 'banned_by_admin' })
       continue
     }
@@ -5536,11 +5621,9 @@ const liftCarriedBans = async (correction: {
      * Recorded as a correction of its own, so the screens that read overturned
      * from `pipeline_feedback` ("My restrictions", "Recent actions") stop
      * showing a ban that is gone, and the false-positive count includes it.
-     * Not under message 0: that key is unique per chat in `pipeline_feedback`
-     * and shared by every account screen without a join line, so a row there
-     * would overwrite another account's correction.
+     * Message 0 included since 2026-12-21, when the account joined the key.
      */
-    if (lifted && messageId !== 0) {
+    if (lifted) {
       await store.recordOverride({
         chatId, messageId, userId, adminId: correction.byUserId, source: correction.source,
         verdict: {
@@ -5550,6 +5633,11 @@ const liftCarriedBans = async (correction: {
       }).catch(() => { /* the unban is what matters */ })
     }
     log.info('carried_ban_lifted', { from: fromChatId, chatId, userId, lifted })
+    // The carried ban had its own cohort looked up in that room.
+    if (lifted) {
+      await liftCohortBans({ chatId, userId, byUserId: correction.byUserId, source: correction.source })
+        .catch(() => { /* best-effort */ })
+    }
   }
 }
 
@@ -9634,6 +9722,23 @@ const wireCallbacks = (): void => {
       const subjectId = Number(vote['targetUserId'] ?? 0)
       const subjectLabel = String(vote['targetLabel'] ?? '')
       const closingVerdict = await recallVerdict(chatId, messageId)
+      // After the read above: the receipt and the carry are about the verdict
+      // the vote was held on, not about the vote.
+      const voted = enforced === undefined
+        ? null
+        : votedVerdict(closingVerdict, enforced, String(vote['textPreview'] ?? '') || null)
+      if (voted !== null && enforced !== undefined) {
+        rememberVerdict(chatId, messageId, voted)
+        await store.recordDecision({
+          chatId, userId: subjectId, messageId, textPreview: String(vote['textPreview'] ?? ''),
+          verdict: voted,
+          execution: {
+            applied: true, deleted: enforced.deleted, skippedReason: null,
+            failed: enforced.deleted ? [] : ['delete'], albumRemoved: 0, retroPurged: 0
+          },
+          latencyMs: 0
+        }).catch(() => { /* the cache still has it; telemetry must never break moderation */ })
+      }
       /**
        * A spam ruling that silenced the account is a ruling about the account,
        * so the other chats it sits silent in are told too instead of asking

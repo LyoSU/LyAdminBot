@@ -16,7 +16,7 @@ import { describe, expect, it } from 'vitest'
 import type { Verdict } from '@lyadmin/core'
 import { VOTE_WINDOW_SECONDS } from '@lyadmin/core'
 import {
-  MongoStore, copyKey, copyPrefixRange, ensureTtlIndex, ensureUniqueIndex, parseCopyKey, toRightsBlockRecord,
+  MongoStore, copyKey, copyPrefixRange, dropReplacedIndex, ensureTtlIndex, ensureUniqueIndex, parseCopyKey, toRightsBlockRecord,
   parsePhraseRowKey, phrasePrefixRange, phraseRowKey,
   trustGrantOf
 } from './mongo.js'
@@ -361,8 +361,15 @@ describe('recordOverride', () => {
     expect(captured.doc?.['createdAt']).toBe(first)
     // Keyed on the message: two admins agreeing is not two mistakes either.
     for (const filter of captured.filters) {
-      expect(filter).toEqual({ chatId: -100, messageId: 7 })
+      expect(filter).toEqual({ chatId: -100, messageId: 7, userId: 42 })
     }
+  })
+
+  it('REGRESSION: two bans at the door of one chat are two labels', async () => {
+    const { store, captured } = captureStore()
+    await store.recordOverride({ chatId: -100, messageId: 0, userId: 42, adminId: 1, verdict })
+    await store.recordOverride({ chatId: -100, messageId: 0, userId: 43, adminId: 1, verdict })
+    expect(captured.rows.size).toBe(2)
   })
 
   it('a different message is still its own label', async () => {
@@ -2086,6 +2093,77 @@ describe('recentRestrictionsOf — the notice a removed member can reach', () =>
   })
 })
 
+describe('a correction of an account screen speaks for its own account', () => {
+  const early = new Date('2026-12-20T10:00:00Z')
+  const later = new Date('2026-12-20T11:00:00Z')
+  const ban = (userId: number, createdAt: Date): Record<string, unknown> =>
+    ({ _id: `${userId}`, chatId: -1, messageId: 0, userId, action: 'ban', reasonCode: 'listed_arrival', createdAt })
+  const storeWith = (decisions: Record<string, unknown>[], labels: Record<string, unknown>[]): MongoStore =>
+    Object.assign({
+      decisions: {
+        find: () => ({ toArray: async () => decisions }),
+        findOne: async (f: Record<string, unknown>) => decisions.find((d) => d['userId'] === f['userId']) ?? null
+      },
+      feedback: { find: () => ({ toArray: async () => labels }) }
+    } as unknown as MongoStore, {
+      recentActionsIn: MongoStore.prototype.recentActionsIn,
+      recentRestrictionsOf: MongoStore.prototype.recentRestrictionsOf,
+      cohortBansOf: MongoStore.prototype.cohortBansOf
+    })
+
+  it('REGRESSION: one reversed ban does not mark every other ban at the door reversed', async () => {
+    const store = storeWith([ban(7, early), ban(8, early)], [{ chatId: -1, messageId: 0, userId: 7, createdAt: later }])
+    expect((await store.recentActionsIn(-1)).map((r) => [r.userId, r.overturned])).toEqual([[7, true], [8, false]])
+  })
+
+  it('a ban after the correction stands; a repeated correction covers it', async () => {
+    const label = { chatId: -1, messageId: 0, userId: 7, createdAt: early }
+    const again = ban(7, later)
+    expect((await storeWith([again], [label]).recentRestrictionsOf(7))[0]!.overturned).toBe(false)
+    const covered = { ...label, updatedAt: new Date(later.getTime() + 1000) }
+    expect((await storeWith([again], [covered]).recentRestrictionsOf(7))[0]!.overturned).toBe(true)
+  })
+
+  it('lists a cohort without those already returned, which ends a circular walk', async () => {
+    const label = { chatId: -1, messageId: 0, userId: 7, createdAt: later }
+    expect(await storeWith([ban(7, early), ban(8, early)], [label]).cohortBansOf(-1, 5)).toEqual([8])
+  })
+
+  it('leaves out a cohort member something else has removed since', async () => {
+    const store = storeWith([{ ...ban(8, later), _id: 'own' }, ban(8, early)], [])
+    // The double's find returns both; only the newest is the last word.
+    expect(await store.cohortBansOf(-1, 5)).toEqual([8])
+    const other = Object.assign(store, {
+      decisions: { find: () => ({ toArray: async () => [ban(8, early)] }), findOne: async () => ({ _id: 'own' }) }
+    }) as unknown as MongoStore
+    expect(await other.cohortBansOf(-1, 5)).toEqual([])
+  })
+})
+
+describe('dropReplacedIndex', () => {
+  const wide = { chatId: 1, messageId: 1, userId: 1 }
+  const narrow = { chatId: 1, messageId: 1 }
+  const run = async (indexes: unknown[], drop: () => Promise<void> = async () => {}): Promise<string[]> => {
+    const dropped: string[] = []
+    await dropReplacedIndex({
+      collectionName: 'x', indexes: async () => indexes,
+      dropIndex: async (name: string) => { dropped.push(name); await drop() }
+    } as never, wide, narrow)
+    return dropped
+  }
+  it('drops the narrow key only once the wide one is unique', async () => {
+    const old = { name: 'old', key: narrow, unique: true }
+    expect(await run([old, { name: 'new', key: wide, unique: true }])).toEqual(['old'])
+    expect(await run([old, { name: 'new', key: wide }])).toEqual([])
+    expect(await run([old])).toEqual([])
+    expect(await run([{ name: 'new', key: wide, unique: true }])).toEqual([])
+  })
+  it('a refusal never stops the boot', async () => {
+    await expect(run([{ name: 'old', key: narrow }, { name: 'new', key: wide, unique: true }],
+      () => Promise.reject(new Error('no')))).resolves.toEqual(['old'])
+  })
+})
+
 describe('removals — bans and restrictions made by somebody else', () => {
   it('writes ids, the kind and the time, and nothing else', async () => {
     const inserted: Array<Record<string, unknown>> = []
@@ -2211,7 +2289,7 @@ describe('arrivals — who joined which chat this week', () => {
         }
       }
     }, { carriedContentBans: MongoStore.prototype.carriedContentBans }) as unknown as MongoStore
-    expect(await store.carriedContentBans(7, -100)).toEqual([{ chatId: -200, messageId: 55, reasonCode: 'content_ban_elsewhere' }])
+    expect(await store.carriedContentBans(7, -100)).toEqual([{ chatId: -200, messageId: 55, reasonCode: 'content_ban_elsewhere', at: null }])
     expect(finds[0]).toEqual({
       userId: 7, reasonCode: { $in: ['content_ban_elsewhere', 'vote_ban_elsewhere'] }, action: 'ban',
       'meta.carriedFrom': -100, 'execution.applied': true
