@@ -29,7 +29,10 @@ cd tools/replay && pnpm replay -- --days 14   # needs MONGODB_URI
 Required: `API_ID`, `API_HASH`, `BOT_TOKEN`, `MONGODB_URI`.
 Optional (stage degrades gracefully when absent): `QDRANT_URL`, `QDRANT_API_KEY`,
 `OPENAI_API_KEY` (embeddings + moderation), `OPENROUTER_API_KEY`,
-`LLM_MODEL`, `LLM_REQUIRE_SCHEMA`, `LLM_TEMPERATURE`, `SESSION_PATH`.
+`LLM_MODEL`, `LLM_REQUIRE_SCHEMA`, `LLM_TEMPERATURE`, `SESSION_PATH`,
+`SHIELD_USERNAME` + `SHIELD_PASSWORD` (+ `SHIELD_ENDPOINT`, `SHIELD_ENABLED`):
+Arachnid Shield hash check on every message image before any model sees it,
+`LLM_USER_ID_SALT`: salt for the hashed end-user id sent to OpenRouter.
 
 `LLM_MODEL` is an OpenRouter slug — `vendor/model`, not a bare name. Leave
 `LLM_TEMPERATURE` unset for a reasoning model: `LLM_REQUIRE_SCHEMA` makes every

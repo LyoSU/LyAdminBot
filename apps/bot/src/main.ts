@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import { BotKeyboard, Chat, User, html, type EphemeralCallbackQuery, type Message } from '@mtcute/node'
 import {
   evaluateMessage, tallyVotes, extractBioSignals, BIO_PROMO_SIGNALS,
-  isEnforcementAction, countsAsDetection, isChatFilterVerdict,
+  isEnforcementAction, countsAsDetection, isChatFilterVerdict, isChildSafetyVerdict,
   normalizeFilters, hasActiveFilters, toggleIn, FILTERABLE_SCRIPTS, LOCK_KINDS, FILTER_ACTIONS, FLOOD_PRESETS, type ChatFilters,
   parseEntries, normalizeWord, normalizeDomain, MAX_WORDS, MAX_DOMAINS,
   DEFAULT_WARN_SETTINGS, WARN_LIMITS, WARN_LIMIT_ACTIONS, WARN_MUTE_SECONDS, WARN_BAN_SECONDS, warnOutcome,
@@ -45,7 +45,7 @@ import {
 } from '@lyadmin/adapters'
 import {
   MongoStore, MongoSignaturePort, MongoForwardPort, QdrantVectorPort,
-  OpenAiModerationPort, OpenRouterLlmPort,
+  OpenAiModerationPort, OpenRouterLlmPort, ArachnidShieldPort,
   PersistentVelocityPort, PersistentSessionPort, PersistentBurstPort, MemoryConversationWindow,
   MongoProfileMediaPort,
   matchExtras, buildWelcomeGreeting, PendingInput,
@@ -158,24 +158,36 @@ const buildPorts = (): PipelinePorts => {
   if (config.openaiApiKey) {
     ports.moderation = new OpenAiModerationPort(config.openaiApiKey)
   }
+  if (config.shield) {
+    ports.childSafety = new ArachnidShieldPort({
+      username: config.shield.username,
+      password: config.shield.password,
+      ...(config.shield.endpoint !== null ? { endpoint: config.shield.endpoint } : {})
+    })
+  }
   if (config.openrouterApiKey) {
     ports.llm = new OpenRouterLlmPort({
       apiKey: config.openrouterApiKey,
       model: config.llmModel,
       requireSchema: config.llmRequireSchema,
       ...(config.llmTemperature !== null ? { temperature: config.llmTemperature } : {}),
+      ...(config.llmUserIdSalt !== null ? { endUserSalt: config.llmUserIdSalt } : {}),
       briefingProvider: campaignBriefing,
       // A classifier that answers nothing is not a neutral event: the pipeline
       // then decides on whatever weaker stage spoke, and a grey-zone message
       // nothing else flagged ends at `observe`, which writes no other line. So
       // this warning is both the diagnosis and the only evidence the call
       // happened — 2026-08-07 it was the whole record of a total outage.
-      onFailure: ({ model, reason, status, detail, chatId, messageId }) => {
+      onFailure: ({ model, reason, status, detail, chatId, messageId, generationId }) => {
         log.warn('llm_unanswered', {
           chatId, messageId, model, reason,
           ...(status !== null ? { status } : {}),
-          ...(detail !== undefined ? { detail } : {})
+          ...(detail !== undefined ? { detail } : {}),
+          ...(generationId !== undefined ? { generationId } : {})
         })
+        // A refusal is the model answering — about the content, not about its
+        // own health. Counting it would report an outage for one bad picture.
+        if (reason === 'refusal') return
         // Per-message warnings diagnose a message; they never say the classifier
         // itself is gone. See llm-health.ts for why consecutive and why once.
         const report = llmHealth.noteFailure()
@@ -8555,7 +8567,9 @@ const handleMessageHere = async ({ message, isEdit, albumSiblings }: IncomingMes
    */
   // A chat filter teaches nothing: its knowledge is shared across every chat,
   // and one chat refusing Chinese says nothing about Chinese anywhere else.
-  if (enforced && !isChatFilterVerdict(verdict)) {
+  // Nor a child-safety removal: it is about the picture, and its caption is
+  // not spam vocabulary to share with every other chat.
+  if (enforced && !isChatFilterVerdict(verdict) && !isChildSafetyVerdict(verdict)) {
     void learnFromAutoVerdict(verdict, normalized.text, chat.id)
     // Forwarded spam builds the long-term reputation of its origin.
     if (normalized.forward && verdict.pSpam >= 0.9) {
@@ -9842,7 +9856,10 @@ const main = async (): Promise<void> => {
   log.info('started', {
     username: self.username, id: self.id,
     // Off without a key; the name-based file signals run either way.
-    fileHashLookup: fileScanner !== null
+    fileHashLookup: fileScanner !== null,
+    // Off without credentials; pictures then reach the model only when
+    // moderation answered for them and saw nothing (`child-safety.ts`).
+    childSafetyHashList: config.shield !== null
   })
 
   // Populate the Telegram command menu (slash button + autocomplete). Fire and

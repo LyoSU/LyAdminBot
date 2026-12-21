@@ -31,6 +31,10 @@
 | `LLM_MODEL` | override класифікатора (є дефолт). Старі `LLM_CHEAP_MODEL` / `LLM_STRONG_MODEL` читаються як fallback — поділу на тіри більше немає |
 | `LLM_REQUIRE_SCHEMA` | маршрутизувати лише на ендпоінти, що дотримують схему вердикту (`provider.require_parameters`). Увімкнено за замовчуванням; `false` — якщо в моделі такого ендпоінта немає, інакше класифікатор стане недоступним |
 | `LLM_TEMPERATURE` | **не задавати для reasoning-моделей.** `require_parameters` читає кожен параметр запиту як вимогу до ендпоінта, тож temperature на моделі, яка його не приймає, дає `404 No endpoints found ...` на **кожен** виклик. Задавати лише для sampling-моделі, попередньо перевіривши `supported_parameters` у `GET https://openrouter.ai/api/v1/models` |
+| `SHIELD_USERNAME`, `SHIELD_PASSWORD` | Arachnid Shield: кожне зображення з повідомлення перевіряється за хешем відомих CSAM **до** того, як його побачить будь-яка модель. Збіг — видалення і перманентний бан (`csam_hash_match`). Назви ті самі, що у fstik-nsfw, значення можна скопіювати. Помилка чи таймаут Shield — модель отримує повідомлення без зображення. Без цих змінних модель бачить зображення лише тоді, коли omni-moderation відповіла і нічого не знайшла |
+| `SHIELD_ENDPOINT` | override адреси Shield (дефолт `https://shield.projectarachnid.com`) |
+| `SHIELD_ENABLED` | лише `false` вимикає Shield при заданих обліковках; без значення Shield увімкнений, щойно є обліковки |
+| `LLM_USER_ID_SALT` | сіль для хешу Telegram-ID, що йде в OpenRouter як `user` (сирий ID ніколи не надсилається). Будь-який довгий випадковий рядок; без нього використовується публічна константа |
 | `EPHEMERAL_CAPTCHA` | капча як ephemeral-повідомлення (видиме лише підозрюваному). Увімкнено за замовчуванням; `EPHEMERAL_CAPTCHA=false` вертає лише публічний промпт |
 
 `SESSION_PATH=/data/session` уже зашитий в образ.

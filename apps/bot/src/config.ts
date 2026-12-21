@@ -30,6 +30,34 @@ export interface BotConfig {
    * work either way.
    */
   abuseChAuthKey: string | null
+  /**
+   * Arachnid Shield credentials — the hash list every message picture is
+   * checked against before any model may see it (`ChildSafetyPort`). Same env
+   * names as fstik-nsfw, so the values copy across. Null when either credential
+   * is missing, or `SHIELD_ENABLED` is explicitly off; the pipeline then shows
+   * the model only pictures moderation answered for and saw nothing in.
+   */
+  shield: { endpoint: string | null; username: string; password: string } | null
+  /**
+   * Salt for the hashed end-user id sent to OpenRouter (`user`). Optional: a
+   * public constant stands in, which keeps the raw id off the wire but does not
+   * make the hash unlinkable. Any long random string; changing it only changes
+   * how OpenRouter groups requests from then on.
+   */
+  llmUserIdSalt: string | null
+}
+
+/**
+ * Shield is on when both credentials are present. `SHIELD_ENABLED` is read too,
+ * because fstik-nsfw needs it and a copied env carries it — but here only an
+ * explicit "false" turns a configured Shield off: a child-safety check that is
+ * silently off because one flag was not copied is the wrong default.
+ */
+const shieldConfig = (): BotConfig['shield'] => {
+  const username = process.env['SHIELD_USERNAME']?.trim()
+  const password = process.env['SHIELD_PASSWORD']?.trim()
+  if (!username || !password || !enabled('SHIELD_ENABLED', true)) return null
+  return { endpoint: process.env['SHIELD_ENDPOINT']?.trim() || null, username, password }
 }
 
 /** Env booleans: only an explicit "false"/"0" turns a defaulted-on flag off. */
@@ -86,5 +114,7 @@ export const loadConfig = (): BotConfig => ({
   // for a sampling model that lists `temperature` in OpenRouter's GET /models.
   llmTemperature: numberOrNull('LLM_TEMPERATURE'),
   ephemeralCaptcha: enabled('EPHEMERAL_CAPTCHA', true),
-  abuseChAuthKey: process.env['ABUSE_CH_AUTH_KEY']?.trim() || null
+  abuseChAuthKey: process.env['ABUSE_CH_AUTH_KEY']?.trim() || null,
+  shield: shieldConfig(),
+  llmUserIdSalt: process.env['LLM_USER_ID_SALT']?.trim() || null
 })
