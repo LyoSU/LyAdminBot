@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type {
-  ChatPolicy, Enrichment, EvaluationInput, NormalizedChat, NormalizedMessage, UserSnapshot
+  ChatPolicy, Enrichment, EvaluationInput, LlmVerdict, NormalizedChat, NormalizedMessage, UserSnapshot
 } from '@lyadmin/core'
 import {
   OpenRouterLlmPort, VERDICT_SCHEMA, buildSystemPrompt, buildUserContent, cacheKeyFor,
@@ -597,8 +597,8 @@ describe('OpenRouterLlmPort.classify (2026-07-30 review)', () => {
   it('maps a confident spam answer onto the upper band', async () => {
     const v = await portWith(modelReplies([{ is_spam: true, confidence: 90, reason_code: 'job_scam' }]))
       .classify(makeInput())
-    expect(v?.pSpam).toBeCloseTo(0.95, 5)
-    expect(v?.reasonCode).toBe('job_scam')
+    expect((v as LlmVerdict | null)?.pSpam).toBeCloseTo(0.95, 5)
+    expect((v as LlmVerdict | null)?.reasonCode).toBe('job_scam')
   })
 
   it('a schema violation discards the answer instead of punishing the sender', async () => {
@@ -649,8 +649,8 @@ describe('OpenRouterLlmPort.classify (2026-07-30 review)', () => {
     const v = await portWith(modelReplies([
       { is_spam: false, confidence: 80, reason_code: 'legit_conversation', evidence: null }
     ])).classify(makeInput())
-    expect(v?.pSpam).toBeCloseTo(0.1, 5)
-    expect(v?.evidence).toBeNull()
+    expect((v as LlmVerdict | null)?.pSpam).toBeCloseTo(0.1, 5)
+    expect((v as LlmVerdict | null)?.evidence).toBeNull()
   })
 
   it('asks for the verdict schema, and only routes where it is enforced when told to', async () => {
@@ -812,7 +812,7 @@ describe('OpenRouterLlmPort.classify (2026-07-30 review)', () => {
   it('an unknown reason code degrades to the generic one', async () => {
     const v = await portWith(modelReplies([{ is_spam: true, confidence: 80, reason_code: 'made_up' }]))
       .classify(makeInput())
-    expect(v?.reasonCode).toBe('other_spam')
+    expect((v as LlmVerdict | null)?.reasonCode).toBe('other_spam')
   })
 
   it('a transport failure is no verdict, not a clean verdict', async () => {
@@ -862,8 +862,8 @@ describe('OpenRouterLlmPort — which instructions judged it', () => {
       fetchImpl: modelReplies([{ is_spam: true, reason_code: 'job_scam', confidence: 90 }])
     })
     const verdict = await port.classify(makeInput())
-    expect(verdict?.promptId).toBe(promptFingerprint())
-    expect(verdict?.promptId).toHaveLength(8)
+    expect((verdict as LlmVerdict | null)?.promptId).toBe(promptFingerprint())
+    expect((verdict as LlmVerdict | null)?.promptId).toHaveLength(8)
   })
 })
 
@@ -945,7 +945,7 @@ describe('OpenRouterLlmPort — cache key (2026-07-30 review)', () => {
     }, store as never)
 
     const verdict = await port.classify(makeInput({ msg: sameText }))
-    expect(verdict?.cached).toBe(true)
+    expect((verdict as LlmVerdict | null)?.cached).toBe(true)
     expect(live).toHaveLength(0)
   })
 
@@ -959,7 +959,7 @@ describe('OpenRouterLlmPort — cache key (2026-07-30 review)', () => {
       onLiveAnswer: () => live.push(1)
     })
     const verdict = await port.classify(makeInput({ msg: sameText }))
-    expect(verdict?.cached).toBe(false)
+    expect((verdict as LlmVerdict | null)?.cached).toBe(false)
     expect(live).toHaveLength(1)
   })
 })

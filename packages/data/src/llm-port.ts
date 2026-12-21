@@ -60,7 +60,7 @@
  */
 import { sniffImageMime } from './image-mime.js'
 import { randomBytes, createHash } from 'node:crypto'
-import type { EvaluationInput, LlmPort, LlmVerdict, MessageObservations } from '@lyadmin/core'
+import type { EvaluationInput, LlmPort, LlmRefusal, LlmVerdict, MessageObservations } from '@lyadmin/core'
 import { extractBioSignals, isDistinctive, LLM_REASON_CODES, readFileName, toWellFormed, truncate } from '@lyadmin/core'
 import { foldConfusables, normalizeLight } from './hashing.js'
 import type { MongoStore } from './mongo.js'
@@ -94,8 +94,13 @@ const REASON_CODES = LLM_REASON_CODES
  *                thing — the schema was not honoured — and the `detail` says
  *                which. See `VERDICT_SCHEMA`.
  *  - `transport` fetch threw or the timeout aborted.
+ *  - `refusal`   the model declined (`finish_reason: content_filter`, a
+ *                `message.refusal`, or OpenRouter's own 403 moderation block).
+ *                Unlike the others this one IS returned to the pipeline, as an
+ *                `LlmRefusal`, because it says something about the content —
+ *                and it is not counted as an outage by the caller.
  */
-export type LlmFailureReason = 'http' | 'empty' | 'schema' | 'transport'
+export type LlmFailureReason = 'http' | 'empty' | 'schema' | 'transport' | 'refusal'
 
 export interface LlmFailure {
   model: string
@@ -119,6 +124,8 @@ export interface LlmFailure {
    */
   chatId: number
   messageId: number
+  /** OpenRouter's id for the request, when the API returned one. */
+  generationId?: string
 }
 
 export interface OpenRouterConfig {
@@ -195,7 +202,90 @@ export interface OpenRouterConfig {
   temperature?: number
   /** Injection point for tests (mirrors media-resend's `fetchImpl`). */
   fetchImpl?: typeof fetch
+  /**
+   * Salt for the end-user id sent as OpenRouter's `user` field. See
+   * `endUserIdFor`. Unset falls back to a constant, which still keeps the raw
+   * Telegram id off the wire but is public, so set it in production.
+   */
+  endUserSalt?: string
 }
+
+/**
+ * Public, so it only guarantees that the raw id never leaves the process; the
+ * Telegram id space is small enough to enumerate against a known salt. A
+ * deployment sets `LLM_USER_ID_SALT` to make the value unlinkable.
+ */
+const DEFAULT_END_USER_SALT = 'lyadminbot:openrouter-user:v1'
+
+/**
+ * What OpenRouter's `user` field carries for one Telegram account: a salted
+ * SHA-256, 32 hex characters, never the id itself.
+ *
+ * Why the field is sent at all. OpenRouter's own description: a per-end-user
+ * identifier "for abuse isolation … If omitted, requests use an account-level
+ * identity, so provider policy blocks can affect the whole account." Without it
+ * every message every stranger posts is, to the provider, the key owner's own
+ * request — the 2026-12-21 report was filed against exactly that identity.
+ * Where a provider's data policy wants a user identity OpenRouter folds this
+ * value into a hashed one before sending it upstream; elsewhere it stays with
+ * OpenRouter (activity log, `GET /generation` → `external_user`).
+ *
+ * And why it is safe under `require_parameters`: `user` is a request-level
+ * field, documented as "accepted independently of a model's
+ * `supported_parameters` list" alongside `provider` and `session_id`, so it adds
+ * no endpoint requirement — unlike `temperature`, see above.
+ */
+export const endUserIdFor = (userId: number, salt: string = DEFAULT_END_USER_SALT): string =>
+  createHash('sha256').update(`${salt}:${userId}`).digest('hex').slice(0, 32)
+
+/**
+ * How long a refused content is not put to the model again. In memory: a
+ * restart forgets, which costs at most one more refusal per content per restart.
+ */
+const REFUSAL_MEMORY_MS = 24 * 60 * 60 * 1000
+const REFUSAL_MEMORY_MAX = 2000
+
+/**
+ * The model's refusal, read off a 2xx chat/completions body.
+ *
+ * OpenRouter: "A refusal that the model produces as its own completed output is
+ * not an error. When the provider answers successfully with a refusal (e.g.
+ * Anthropic's `stop_reason: "refusal"`) … Chat Completions returns
+ * `message.refusal` with `finish_reason: "content_filter"`." The raw provider
+ * value is kept in `native_finish_reason`, read too in case the normalisation
+ * ever maps it elsewhere.
+ */
+const isRefusalBody = (choice: {
+  finish_reason?: string | null
+  native_finish_reason?: string | null
+  message?: { refusal?: string | null }
+} | undefined): boolean => {
+  if (!choice) return false
+  if (choice.finish_reason === 'content_filter') return true
+  if (choice.native_finish_reason === 'refusal' || choice.native_finish_reason === 'content_filter') return true
+  return typeof choice.message?.refusal === 'string' && choice.message.refusal.length > 0
+}
+
+/**
+ * OpenRouter's own moderation block, as opposed to a request we got wrong: 403
+ * with a body about the input being flagged. Read as a refusal — it is one, by
+ * the router instead of the model — so the content is not re-sent.
+ */
+const isModerationBlock = (status: number, detail: string | undefined): boolean =>
+  status === 403 && detail !== undefined && /flagged|moderation/i.test(detail)
+
+/**
+ * The message with its picture removed unless the pipeline cleared it.
+ *
+ * Second lock on the door `askModel` in the pipeline guards: whatever the
+ * input holds, a picture is attached only with `observed.imageCleared`. Applied
+ * before the cache key is computed, so the key, the prompt and the request all
+ * describe the same question.
+ */
+const withClearedImageOnly = (input: EvaluationInput, observed?: MessageObservations): EvaluationInput =>
+  input.enrichment.photoBase64 === null || observed?.imageCleared === true
+    ? input
+    : { ...input, enrichment: { ...input.enrichment, photoBase64: null } }
 
 interface ModelAnswer {
   is_spam?: boolean
@@ -436,12 +526,17 @@ export const cacheKeyFor = (
   const repeated = observed?.repetition ? 'rep' : '-'
   // Appended only with a picture, so every text-only key stays byte-identical.
   const image = picture !== null ? `:img:${picture}` : ''
-  return sha(`${model}:${promptFingerprint()}:${contextDigest(input)}:${repeated}${image}:${keyText}`)
+  // A withheld picture is a different question from no picture: the prompt
+  // says one was there. Appended only when present, for the same reason.
+  const withheld = observed?.imageWithheld ? `:wh:${observed.imageWithheld}` : ''
+  return sha(`${model}:${promptFingerprint()}:${contextDigest(input)}:${repeated}${image}${withheld}:${keyText}`)
 }
 
 export class OpenRouterLlmPort implements LlmPort {
   private readonly baseUrl: string
   private readonly timeoutMs: number
+  /** Content key → expiry, for contents the model refused. See `refusalKeyFor`. */
+  private readonly refused = new Map<string, number>()
   constructor(
     private readonly config: OpenRouterConfig,
     private readonly store: MongoStore | null = null
@@ -450,10 +545,41 @@ export class OpenRouterLlmPort implements LlmPort {
     this.timeoutMs = config.timeoutMs ?? 30_000
   }
 
+  /**
+   * Same content, same answer: the message text, the picture actually sent and
+   * the withheld note — not the context around it, which a refusal is not about.
+   */
+  private static refusalKeyFor(model: string, input: EvaluationInput, observed?: MessageObservations): string {
+    const photo = input.enrichment.photoBase64
+    return sha(`${model}:${photo === null ? '-' : sha(photo)}:${observed?.imageWithheld ?? '-'}:${input.message.text}`)
+  }
+
+  private rememberRefusal(key: string): void {
+    const now = Date.now()
+    if (this.refused.size >= REFUSAL_MEMORY_MAX) {
+      for (const [k, until] of this.refused) if (until <= now) this.refused.delete(k)
+      while (this.refused.size >= REFUSAL_MEMORY_MAX) {
+        const oldest = this.refused.keys().next()
+        if (oldest.done) break
+        this.refused.delete(oldest.value)
+      }
+    }
+    this.refused.set(key, now + REFUSAL_MEMORY_MS)
+  }
+
   async classify(
-    input: EvaluationInput, observed?: MessageObservations
-  ): Promise<LlmVerdict | null> {
+    received: EvaluationInput, observed?: MessageObservations
+  ): Promise<LlmVerdict | LlmRefusal | null> {
     const model = this.config.model
+    const input = withClearedImageOnly(received, observed)
+
+    // Refused before: not asked again. An edit of the message, the next
+    // message of a session pile with the same text, a redelivery — each would
+    // otherwise send the provider the very content it declined.
+    const refusalKey = OpenRouterLlmPort.refusalKeyFor(model, input, observed)
+    const refusedUntil = this.refused.get(refusalKey)
+    if (refusedUntil !== undefined && refusedUntil > Date.now()) return { refused: true, model }
+
     const cacheKey = cacheKeyFor(model, input, observed)
     if (cacheKey && this.store) {
       const hit = await this.store.llmCache.findOne({ key: cacheKey }).catch(() => null)
@@ -475,8 +601,13 @@ export class OpenRouterLlmPort implements LlmPort {
     // A fence, not an attestation: it delimits the untrusted text and is never
     // asked for back. See the note at the top of this file.
     const fence = randomBytes(8).toString('hex')
-    const answer = await this.callModel(model, fence, input, observed)
-    if (!answer) return null // callModel already reported why
+    const called = await this.callModel(model, fence, input, observed)
+    if (!called) return null // callModel already reported why
+    if ('refused' in called) {
+      this.rememberRefusal(refusalKey)
+      return called
+    }
+    const { answer, generationId } = called
 
     /**
      * The schema again, on arrival.
@@ -546,9 +677,10 @@ export class OpenRouterLlmPort implements LlmPort {
     this.config.onLiveAnswer?.()
 
     const promptId = promptFingerprint()
+    const request = generationId !== undefined ? { generationId } : {}
     return cacheKey === null
-      ? { pSpam, reasonCode, evidence, cached: false, model, promptId }
-      : { pSpam, reasonCode, evidence, cached: false, cacheKey: cacheKey.slice(0, 8), model, promptId }
+      ? { pSpam, reasonCode, evidence, cached: false, model, promptId, ...request }
+      : { pSpam, reasonCode, evidence, cached: false, cacheKey: cacheKey.slice(0, 8), model, promptId, ...request }
   }
 
   private async callModel(
@@ -556,7 +688,7 @@ export class OpenRouterLlmPort implements LlmPort {
     fence: string,
     input: EvaluationInput,
     observed?: MessageObservations
-  ): Promise<ModelAnswer | null> {
+  ): Promise<{ answer: ModelAnswer; generationId?: string } | LlmRefusal | null> {
     const ids = { chatId: input.message.chatId, messageId: input.message.messageId }
     const briefing = this.config.briefingProvider
       ? await this.config.briefingProvider().catch(() => null)
@@ -603,6 +735,8 @@ export class OpenRouterLlmPort implements LlmPort {
           ...(this.config.requireSchema === true
             ? { provider: { require_parameters: true } }
             : {}),
+          // Not a routing requirement, unlike everything above: see `endUserIdFor`.
+          user: endUserIdFor(input.user.id, this.config.endUserSalt),
           messages: [
             { role: 'system', content: system },
             { role: 'user', content: userContent }
@@ -638,28 +772,56 @@ export class OpenRouterLlmPort implements LlmPort {
           (t) => truncate(t.trim(), 300) || undefined,
           () => undefined
         )
+        if (isModerationBlock(response.status, detail)) {
+          this.config.onFailure?.({
+            model, reason: 'refusal', status: response.status, ...(detail ? { detail } : {}), ...ids
+          })
+          return { refused: true, model }
+        }
         this.config.onFailure?.({
           model, reason: 'http', status: response.status, ...(detail ? { detail } : {}), ...ids
         })
         return null
       }
       const body = await response.json() as {
-        choices?: { message?: { content?: string } }[]
+        id?: string
+        choices?: {
+          finish_reason?: string | null
+          native_finish_reason?: string | null
+          message?: { content?: string | null; refusal?: string | null }
+        }[]
       }
-      const content = body.choices?.[0]?.message?.content
+      // The request's identity, kept on every outcome that has one. Shape-
+      // checked because it goes into a log line and a stored document.
+      const generationId = typeof body.id === 'string' && body.id.length > 0 && body.id.length <= 128
+        ? body.id
+        : undefined
+      const withId = generationId !== undefined ? { generationId } : {}
+      const choice = body.choices?.[0]
+      // Before the content check: a refusal often arrives with no content,
+      // and reading it as `empty` would make it an outage to retry.
+      if (isRefusalBody(choice)) {
+        this.config.onFailure?.({
+          model, reason: 'refusal', status: response.status,
+          detail: `finish_reason=${choice?.finish_reason ?? '-'} native=${choice?.native_finish_reason ?? '-'}`,
+          ...ids, ...withId
+        })
+        return { refused: true, model, ...withId }
+      }
+      const content = choice?.message?.content
       if (!content) {
-        this.config.onFailure?.({ model, reason: 'empty', status: response.status, ...ids })
+        this.config.onFailure?.({ model, reason: 'empty', status: response.status, ...ids, ...withId })
         return null
       }
       try {
-        return JSON.parse(content) as ModelAnswer
+        return { answer: JSON.parse(content) as ModelAnswer, ...withId }
       } catch {
         // Distinguished from `transport` on purpose: this one means the model
         // answered and we could not read it — a schema/routing problem, not a
         // network one. Lumping them together is what made the retired strong
         // tier's silence unattributable.
         this.config.onFailure?.({
-          model, reason: 'schema', status: response.status, detail: 'not json', ...ids
+          model, reason: 'schema', status: response.status, detail: 'not json', ...ids, ...withId
         })
         return null
       }
@@ -1062,6 +1224,15 @@ export const buildUserContent = (
     const what = kind === 'sticker' ? 'the sticker' : kind === 'photo' ? 'the photo'
       : 'the first frame of the attached media'
     facts.push(`the attached image is ${what} this message shows — judge it`)
+  }
+  // A picture that is there and is not shown. Without this line a wordless
+  // sticker reads as "(no text)" — an empty message — and is judged as one.
+  // No score and no detail: the model is told what it is missing, not given a
+  // reading of the picture to treat as evidence of its own.
+  if (!input.enrichment.photoBase64 && observed?.imageWithheld) {
+    facts.push(observed.imageWithheld === 'explicit'
+      ? 'the message also carries an image that is NOT shown to you: the automated content check rated it sexually explicit'
+      : 'the message also carries an image that is NOT shown to you: it could not be checked')
   }
   // System-computed and therefore unquoted: it is a count of what we watched
   // arrive, with no user-authored text in it. See `MessageObservations` for why
