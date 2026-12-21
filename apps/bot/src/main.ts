@@ -40,7 +40,7 @@ import {
   fetchExternalBan, sourcesToQuery, resolveMentionKinds, shouldScanChannelSender,
   createChatDescriptionCache, fetchChatDescription, fetchChatMemberCount, findChatMemberByUsername,
   createTmePreviewResolver, createFileScanner, hashTelegramFile, firstRiskyFile,
-  avatarDhashOf, MUTE_DURATION_SECONDS, warmPeer,
+  avatarDhashOf, MUTE_DURATION_SECONDS, warmPeer, UpdateWatch,
   type EphemeralCommand, type ExternalBanCacheView, type IncomingMessage, type JoinEntryFacts, type JoinRequestFacts, type MemberRemovalFacts
 } from '@lyadmin/adapters'
 import {
@@ -99,6 +99,7 @@ import { COPY_CLUSTER_WINDOW_MS, copyClusterKey, copySiblings, isCopyClusterTrig
 import { phraseKey, phraseSpread } from './phrase-memory.js'
 import { DuplicateTally } from './duplicate-tally.js'
 import { getUsersEach } from './users-each.js'
+import { startLoopWatch } from './loop-watch.js'
 import { carriesMoreThanText, isOnlyCommand, parseCommand } from './command.js'
 import { isEphemeralCommand } from './ephemeral-commands.js'
 import { parseReportTarget } from './report-target.js'
@@ -235,6 +236,8 @@ const buildPorts = (): PipelinePorts => {
  * — 85% leaves weeks at the observed growth rate, not hours.
  */
 const FREE_TIER_WARN_MB = 435
+
+const UPDATE_WATCH_TICK_MS = 15 * 1000
 
 const BRIEFING_TTL_MS = 10 * 60 * 1000
 const BRIEFING_WINDOW_MS = 7 * 86400 * 1000
@@ -9831,8 +9834,15 @@ const main = async (): Promise<void> => {
   // find its gate in memory, or the consequence settled below could still
   // punish somebody who just answered.
   const restoredGates = await restoreCaptchaGates()
+  const bootedAt = Date.now()
 
-  gateway.onMessage(handleMessage)
+  let handledFirst = false
+  gateway.onMessage(async (incoming) => {
+    await handleMessage(incoming)
+    if (handledFirst) return
+    handledFirst = true
+    log.info('first_message_handled', { afterMs: Date.now() - bootedAt })
+  })
   gateway.onEphemeralCommand((command) =>
     inTopic(command.chat.id, command.topicId, () => handleEphemeralCommand(command)))
   // Detached: the grace wait must not hold up the updates behind it.
@@ -9879,6 +9889,48 @@ const main = async (): Promise<void> => {
     log.debug('edit_echo', { ...info })
   })
   wireCallbacks()
+  startLoopWatch(undefined, (err) => log.error('loop_watch_failed', { err: err instanceof Error ? err : String(err) }))
+  const updateWatch = new UpdateWatch()
+  // With `first_message_handled`, tells a silent start apart: nothing arrived,
+  // or it arrived and we did not get through it.
+  gateway.watchUpdates(updateWatch, () => log.info('first_update', { afterMs: Date.now() - bootedAt }))
+
+  const shutdown = async (code = 0): Promise<void> => {
+    log.info('shutdown', code === 0 ? {} : { code })
+    await gateway.stop().catch(() => { /* ignore */ })
+    // After the gateway, so nothing is counted behind the last write.
+    await flushReactions()
+    await store.close().catch(() => { /* ignore */ })
+    process.exit(code)
+  }
+  /**
+   * Telegram went silent and the client could not get it talking again: start
+   * over, see `UpdateWatch`. The tidy exit is given a few seconds, because the
+   * hung call that brought us here may be the one it waits for. Armed before
+   * `start`, so a start that never finishes is covered too.
+   */
+  const watchTimer = setInterval(() => {
+    const report = updateWatch.check()
+    if (report === 'ok') return
+    if (report === 'probe') {
+      log.debug('updates_probe', { updates: updateWatch.updates })
+      if (!gateway.catchUp()) {
+        clearInterval(watchTimer)
+        log.warn('update_watch_unavailable')
+      }
+      return
+    }
+    clearInterval(watchTimer)
+    log.error('updates_stalled', {
+      reason: report, updates: updateWatch.updates, upSec: Math.round((Date.now() - bootedAt) / 1000)
+    })
+    setTimeout(() => process.exit(1), 5000)
+    void shutdown(1)
+  }, UPDATE_WATCH_TICK_MS)
+
+  process.on('SIGINT', () => { void shutdown() })
+  process.on('SIGTERM', () => { void shutdown() })
+
   const self = await gateway.start()
   selfId = self.id
   selfUsername = self.username
@@ -9972,17 +10024,6 @@ const main = async (): Promise<void> => {
     void prune().catch((err) => log.warn('prune_dormant_failed', { err }))
   }, 24 * 60 * 60 * 1000)
   pruneTimer.unref?.()
-
-  const shutdown = async (): Promise<void> => {
-    log.info('shutdown')
-    await gateway.stop().catch(() => { /* ignore */ })
-    // After the gateway, so nothing is counted behind the last write.
-    await flushReactions()
-    await store.close().catch(() => { /* ignore */ })
-    process.exit(0)
-  }
-  process.on('SIGINT', shutdown)
-  process.on('SIGTERM', shutdown)
 }
 
 // A single failed promise must never take the moderation bot down.

@@ -13,11 +13,12 @@
 import {
   BotKeyboard, TelegramClient, html, Chat as ChatPeer, User as UserPeer,
   type InputText, type ReplyMarkup,
-  type Chat, type ChatMemberUpdate, type EphemeralCallbackQuery, type Message, type User
+  type BaseTelegramClient, type Chat, type ChatMemberUpdate, type EphemeralCallbackQuery, type Message, type User
 } from '@mtcute/node'
 import { Dispatcher, type CallbackQueryContext } from '@mtcute/dispatcher'
 import type { ModerationActions } from './executor.js'
 import { moderationActionsOver } from './moderation-actions.js'
+import type { UpdateWatch } from './update-watch.js'
 import { createUpdateDedup, deliveryKey, ephemeralDeliveryKey } from './update-dedup.js'
 import { isContentEdit } from './edit-updates.js'
 import { ephemeralTopicId, repliedMessageId } from './reply-target.js'
@@ -240,6 +241,33 @@ export class TelegramGateway {
   /** Route edit updates that carried no edit somewhere structured (the app logger). */
   onEditEcho(sink: (info: EditEcho) => void): void {
     this.editEchoSink = sink
+  }
+
+  /**
+   * Feed a watch with what the client receives, before any handler of ours sees
+   * it. Call before `start`: the first fetch begins inside it.
+   */
+  watchUpdates(watch: UpdateWatch, onFirst: () => void): void {
+    this.tg.onRawUpdate.add(() => {
+      watch.noteUpdate()
+      if (watch.updates === 1) onFirst()
+    })
+    this.tg.onConnectionState.add((state) => { watch.noteState(state) })
+  }
+
+  /**
+   * Fetch whatever was sent and not delivered. The answer is a connection state.
+   *
+   * False when the client offers no way to ask. The high-level client does not
+   * re-export its updates manager, so this reaches one level in, and a library
+   * upgrade may move it: a caller that took silence for a hang would then
+   * restart a healthy bot for ever.
+   */
+  catchUp(): boolean {
+    const updates = (this.tg._client as Partial<Pick<BaseTelegramClient, 'updates'>>).updates
+    if (typeof updates?.catchUp !== 'function') return false
+    updates.catchUp()
+    return true
   }
 
   /** Expose callback-query routing without leaking the dispatcher. */
