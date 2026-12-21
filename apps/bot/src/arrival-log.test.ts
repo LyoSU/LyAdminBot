@@ -15,6 +15,17 @@ describe('ArrivalLog', () => {
     })
   })
 
+  it('names the join line without forgetting it, until it expires', () => {
+    const time = clock()
+    const log = new ArrivalLog(time.now, { ttlMs: 100 })
+    expect(log.joinLineOf(-100, 7)).toBeNull()
+    log.noteJoin(-100, [7], 41)
+    expect(log.joinLineOf(-100, 7)).toBe(41)
+    expect(log.joinLineOf(-100, 7)).toBe(41)
+    time.advance(100)
+    expect(log.joinLineOf(-100, 7)).toBeNull()
+  })
+
   it('attaches the greeting to the join already noted', () => {
     const log = new ArrivalLog()
     log.noteJoin(-100, [7], 41)

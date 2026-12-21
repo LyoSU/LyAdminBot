@@ -1,11 +1,12 @@
 /**
- * How a member came in, read from the member update — recorded, not weighed.
+ * How a member came in, read from the member update.
  *
  * Added 2026-12-17 as a shadow. `updateChannelParticipant` carries the invite
  * link a join used (`invite`), whether it came through a chat-folder link
  * (`via_chatlist`) and who added the member (`actor_id`). The bot read none of
  * it: an arrival was a chat and a user. A farm that brings ten accounts through
- * one link was invisible as such.
+ * one link was invisible as such. Since 2026-12-21 a chat-folder arrival is
+ * asked the captcha question (`folder-gate.ts`); the rest is recorded only.
  *
  * The link itself is never stored. A link created by another admin reaches a
  * bot with its tail hidden, and a private chat's full link is an entry ticket,

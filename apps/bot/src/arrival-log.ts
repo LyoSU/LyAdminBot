@@ -112,6 +112,12 @@ export class ArrivalLog {
     if (this.posted.size > this.maxTracked) this.prune()
   }
 
+  /** Telegram's own join line about this person, if one was seen; forgets nothing. */
+  joinLineOf(chatId: number, userId: number): number | null {
+    const entry = this.posted.get(keyOf(chatId, userId))
+    return entry === undefined || entry.expiresAt <= this.now() ? null : entry.serviceMessageId
+  }
+
   /**
    * What this person's arrival left in the chat, and forget it either way.
    *

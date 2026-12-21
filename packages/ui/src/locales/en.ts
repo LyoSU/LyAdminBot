@@ -240,6 +240,7 @@ export const en: Locale = {
     vote_ban_elsewhere: 'the account was banned in another chat for spam confirmed by a vote — banned here before its first message',
     listed_arrival: 'on joining: the account is in spam databases or flagged by Telegram',
     arrival_look: 'a silent newcomer whose profile looks like a spam network',
+    folder_arrival: 'a newcomer who joined through a chat folder link',
     arrived_with_spammer: 'joined alongside a spammer, with a similar profile — banned by an admin',
     arrived_with_spammer_auto: 'joined alongside a spammer, with a similar profile — banned by the bot',
     admin_arrival_ban: 'banned by an admin from the newcomers list',

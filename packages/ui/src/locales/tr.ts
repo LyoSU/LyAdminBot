@@ -236,6 +236,7 @@ export const tr: Locale = {
     vote_ban_elsewhere: 'hesap başka bir sohbette oylamayla onaylanan spam nedeniyle yasaklandı — burada ilk mesajından önce yasaklandı',
     listed_arrival: 'girişte: hesap spam veritabanlarında ya da Telegram onu işaretlemiş',
     arrival_look: 'sessiz yeni üyenin profili bir spam ağına benziyor',
+    folder_arrival: 'sohbet klasörü bağlantısıyla gelen yeni üye',
     arrived_with_spammer: 'bir spamcıyla birlikte katıldı ve ona benziyor — yönetici yasakladı',
     arrived_with_spammer_auto: 'bir spamcıyla birlikte katıldı ve ona benziyor — bot yasakladı',
     admin_arrival_ban: 'yönetici yeni üyeler listesinden yasakladı',

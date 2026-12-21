@@ -100,6 +100,7 @@ import { phraseKey, phraseSpread } from './phrase-memory.js'
 import { DuplicateTally } from './duplicate-tally.js'
 import { getUsersEach } from './users-each.js'
 import { startLoopWatch } from './loop-watch.js'
+import { FolderGates } from './folder-gate.js'
 import { carriesMoreThanText, isOnlyCommand, parseCommand } from './command.js'
 import { isEphemeralCommand } from './ephemeral-commands.js'
 import { parseReportTarget } from './report-target.js'
@@ -690,6 +691,9 @@ const captchas = new CaptchaGates(Date.now, undefined, {
     })
   }
 })
+
+/** Who is being asked because they came through a chat folder. */
+const folderGates = new FolderGates()
 
 /**
  * Restored gates processed per boot, and how many at once.
@@ -1349,7 +1353,33 @@ const passCaptcha = async (
   // Clean up whichever channels actually announced this gate — a gate whose
   // whisper went unanswered has both.
   await removeGatePrompts(gate)
+  void openFolderGates(chatId, userId).catch(() => { /* each chat still has its own button */ })
   return true
+}
+
+const openFolderGate = async (chatId: number, userId: number): Promise<boolean> => {
+  const gate = captchas.peek(chatId, userId)
+  if (gate === null) return false
+  captchas.markAnswered(gate)
+  if (await liftCaptchaRestriction(chatId, userId, gate.expiresMs, 'folder_pass') === 'failed') return false
+  if (!captchas.forget(gate)) return false
+  void store.recordCaptchaEvent({
+    chatId, userId, event: 'dropped', ageMs: captchas.ageMs(gate),
+    wentPublic: gate.publicMessageId !== null, reason: 'folder_pass'
+  })
+  await removeGatePrompts(gate)
+  return true
+}
+
+/**
+ * The other chats of one folder link: answered here, answered there. A lift
+ * that fails leaves that chat's gate standing with its button.
+ */
+const openFolderGates = async (chatId: number, userId: number): Promise<void> => {
+  const others = folderGates.pass(chatId, userId)
+  let opened = 0
+  for (const other of others) if (await openFolderGate(other, userId)) opened += 1
+  if (others.length > 0) log.info('folder_gates_opened', { userId, from: chatId, asked: others.length, opened })
 }
 
 /**
@@ -5136,7 +5166,10 @@ const scheduleArrivalLook = (
     // Already asked — at the door over an explicit avatar, or by an earlier
     // look. A second prompt to somebody who has not answered the first is
     // noise in the chat, not a second question.
-    if (captchas.peek(chat.id, joiner.id) !== null) return 'done'
+    // Except the folder question, which every folder arrival gets and which
+    // read nothing about the account: the look still runs for its ban.
+    const asked = captchas.peek(chat.id, joiner.id) !== null
+    if (asked && !folderGates.asked(chat.id, joiner.id)) return 'done'
 
     const hasPhoto = await userHasProfilePhoto(gateway.tg, joiner.id)
     if (hasPhoto !== true) {
@@ -5193,6 +5226,11 @@ const scheduleArrivalLook = (
         await store.noteArrivalOutcome(chat.id, joiner.id, 'banned_on_record').catch(() => { /* no row */ })
         void propagateRecordBan(chat.id, joiner, signals).catch(() => { /* best-effort */ })
       }
+      return 'done'
+    }
+    // Standing, or answered a while ago: the same question is not put twice.
+    if (asked || folderGates.passed(joiner.id)) {
+      note('gate_already_asked', signals)
       return 'done'
     }
     /**
@@ -6197,6 +6235,45 @@ const screenAccount = async (params: {
   return 'hold'
 }
 
+/**
+ * Ask a newcomer who came through a chat-folder link — see `folder-gate.ts`.
+ *
+ * Put as a question that waits: the account was added to this chat among
+ * others and is not known to be looking at it.
+ */
+const gateFolderJoiner = async (chat: Chat, joiner: User): Promise<void> => {
+  // Only a whisper can wait. A public prompt is an accusation in front of the
+  // chat and starts the two-minute clock, and nothing here has earned either.
+  if (!config.ephemeralCaptcha) return
+  // Somebody back in a chat they have written in is not a newcomer to it.
+  const stats = await store.getMemberStats(chat.id, joiner.id).catch(() => null)
+  if ((stats?.messagesCount ?? 0) > 0) return
+  if (captchas.peek(chat.id, joiner.id) !== null) return
+  const history = await store.getUserDoc(joiner.id)
+    .then((doc) => userDocToHistory(doc as never, 0))
+    .catch(() => null)
+  if (folderGates.passed(joiner.id)) return
+  // A cached "not a member" is from before this join.
+  memberFacts.invalidate(chat.id, joiner.id)
+  // Noted before the question goes out, so an answer in another chat that
+  // lands while this one is being put finds it.
+  folderGates.note(chat.id, joiner.id)
+  const gated = await gateAccount({
+    chat, user: joiner, history,
+    reason: 'folder_arrival', evidence: null,
+    replyToMessageId: arrivals.joinLineOf(chat.id, joiner.id),
+    seenAtMs: 0
+  }).catch((): GateOutcome => ({ outcome: 'failed' }))
+  if (gated.outcome !== 'gated') {
+    folderGates.drop(chat.id, joiner.id)
+    return
+  }
+  await store.noteArrivalOutcome(chat.id, joiner.id, 'gated').catch(() => { /* no row */ })
+  // Answered elsewhere while this was being sent: the pass above it missed the
+  // gate, which did not exist yet.
+  if (folderGates.passed(joiner.id)) await openFolderGate(chat.id, joiner.id)
+}
+
 const gateExplicitJoiner = async (
   chat: Chat, joiner: User, hit: string, joinMessageId: number,
   history: { messagesGlobal: number | null } | null
@@ -7018,7 +7095,11 @@ const handleMemberJoin = async (chat: Chat, user: User, entry: JoinEntryFacts | 
     if (entry === null) return
     void store.noteJoinEntry(chat.id, user.id, { ...entry }).catch(() => { /* best-effort */ })
   }
-  if (!joinWitness.claim(chat.id, user.id, 'member')) { noteEntry(); return }
+  const askFolder = (): void => {
+    if (entry?.via !== 'chatlist') return
+    void gateFolderJoiner(chat, user).catch(() => { /* best-effort */ })
+  }
+  if (!joinWitness.claim(chat.id, user.id, 'member')) { noteEntry(); askFolder(); return }
   const rate = joinRate.note(chat.id, 1, [user.id])
   if (rate.started) {
     log.info('join_surge', { chatId: chat.id, count: rate.total, windowMs: JOIN_WINDOW_MS })
@@ -7026,7 +7107,8 @@ const handleMemberJoin = async (chat: Chat, user: User, entry: JoinEntryFacts | 
   }
   await recordArrivals(chat, [user], 0).catch(() => { /* best-effort */ })
   noteEntry()
-  void screenJoiners(chat, [user], 0).catch(() => { /* best-effort */ })
+  // After the door's own lookup, so a listed account is banned, not asked.
+  void screenJoiners(chat, [user], 0).catch(() => { /* best-effort */ }).then(askFolder)
 }
 
 const migrationsAsked = new Set<number>()
