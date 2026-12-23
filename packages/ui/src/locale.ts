@@ -864,6 +864,9 @@ export interface Locale {
     scope: { all: string; newcomers: string }
     /** Said under the action: members with standing only lose the message. */
     standingNote: string
+    /** Switch: remove Telegram's own join and leave lines; the hint says what it does. */
+    memberLines: string
+    memberLinesHint: string
     scriptsTitle: string
     scriptsHint: string
     /** Toggle: also judge a newcomer's display name. */

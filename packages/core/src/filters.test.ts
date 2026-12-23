@@ -178,6 +178,7 @@ describe('stored settings', () => {
     expect(hasActiveFilters(undefined)).toBe(false)
     expect(hasActiveFilters(DEFAULT_FILTERS)).toBe(false)
     expect(hasActiveFilters({ ...DEFAULT_FILTERS, nameScripts: true })).toBe(false)
+    expect(hasActiveFilters({ ...DEFAULT_FILTERS, hideMemberLines: true })).toBe(false)
     expect(hasActiveFilters({ ...DEFAULT_FILTERS, locks: ['gifs'] })).toBe(true)
   })
 })

@@ -1484,7 +1484,11 @@ const pairs = (buttons: ButtonSpec[]): ButtonSpec[][] => {
  * The filters screen: what is on, what a hit does, to whom. The two lists live
  * one tap further so that this screen stays a summary an admin reads at a glance.
  */
-export const filtersPanel = (locale: Locale, chatId: number, filters: ChatFilters): ViewMessage => {
+export const filtersPanel = (
+  locale: Locale, chatId: number, filters: ChatFilters,
+  /** We looked, and the bot may not delete messages here. */
+  cannotDelete = false
+): ViewMessage => {
   const f = locale.filters
   const named = <T extends string>(items: readonly T[], labels: Record<T, string>): string =>
     items.length === 0 ? f.none : items.map((i) => labels[i]).join(', ')
@@ -1504,7 +1508,10 @@ export const filtersPanel = (locale: Locale, chatId: number, filters: ChatFilter
       `${f.actionLine}: ${f.actionsLong[filters.action]}`,
       `${f.scopeLine}: ${filters.newcomersOnly ? f.scope.newcomers : f.scope.all}`,
       '',
-      `<i>${f.standingNote}</i>`
+      `<i>${f.standingNote}</i>`,
+      '',
+      `<b>${f.memberLines}</b> — ${f.memberLinesHint}`,
+      ...(cannotDelete ? [locale.settings.rightsMissing({ deleteBlocked: true, senderBlocked: false })] : [])
     ].join('\n'),
     buttons: [
       [
@@ -1529,6 +1536,7 @@ export const filtersPanel = (locale: Locale, chatId: number, filters: ChatFilter
         text: `${f.scopeLine}: ${filters.newcomersOnly ? f.scope.newcomers : f.scope.all}`,
         data: callbackData.settings(chatId, 'flt_new')
       }],
+      [{ text: switchLabel(filters.hideMemberLines, f.memberLines), data: callbackData.settings(chatId, 'flt_ml') }],
       [{ text: locale.settings.back, data: callbackData.settings(chatId, 'root') }]
     ]
   }

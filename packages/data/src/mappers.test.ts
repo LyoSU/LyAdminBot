@@ -25,10 +25,10 @@ describe('groupDocToChatPolicy', () => {
   it('reads filters normalized: off when absent, unknown entries dropped', () => {
     expect(groupDocToChatPolicy({ group_id: 1 }).filters).toMatchObject({ scripts: [], locks: [], action: 'delete' })
     expect(groupDocToChatPolicy({
-      group_id: 1, settings: { filters: { scripts: ['arabic', 'nope'], locks: ['gifs'], action: 'mute', newcomersOnly: true } }
+      group_id: 1, settings: { filters: { scripts: ['arabic', 'nope'], locks: ['gifs'], action: 'mute', newcomersOnly: true, hideMemberLines: true } }
     }).filters).toEqual({
       scripts: ['arabic'], nameScripts: false, locks: ['gifs'], words: [], domains: [], flood: null,
-      action: 'mute', newcomersOnly: true
+      action: 'mute', newcomersOnly: true, hideMemberLines: true
     })
   })
 

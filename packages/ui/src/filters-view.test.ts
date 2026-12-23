@@ -11,7 +11,7 @@ const CHAT = -1009999999999
 const everything: ChatFilters = {
   scripts: [...FILTERABLE_SCRIPTS], locks: [...LOCK_KINDS], nameScripts: true,
   words: ['казино', 'заробіт*'], domains: ['example.com', 't.me/mychannel'],
-  flood: { messages: 5, seconds: 10 }, action: 'ban', newcomersOnly: true
+  flood: { messages: 5, seconds: 10 }, action: 'ban', newcomersOnly: true, hideMemberLines: true
 }
 
 const screens = (f: ChatFilters) => Object.values(LOCALES).flatMap((locale) => [
@@ -42,6 +42,18 @@ describe('filters screens', () => {
     const marked = filterScriptsPanel(uk, CHAT, f).buttons.flat().filter((b) => b.text.startsWith('✓ '))
     expect(marked.map((b) => b.data)).toEqual([`set:${CHAT}:flt_s:arabic`, `set:${CHAT}:flt_s:han`])
     expect(filtersPanel(uk, CHAT, f).text).toContain('Арабська, фарсі, Китайська')
+  })
+
+  it('explains the join-line switch, shows its state, and says when the right is missing', () => {
+    for (const locale of Object.values(LOCALES)) {
+      const button = (on: boolean) => filtersPanel(locale, CHAT, { ...DEFAULT_FILTERS, hideMemberLines: on })
+        .buttons.flat().find((b) => b.data === `set:${CHAT}:flt_ml`)!.text
+      expect(button(true)).not.toBe(button(false))
+      const warning = locale.settings.rightsMissing({ deleteBlocked: true, senderBlocked: false })
+      expect(filtersPanel(locale, CHAT, DEFAULT_FILTERS).text).toContain(locale.filters.memberLinesHint)
+      expect(filtersPanel(locale, CHAT, DEFAULT_FILTERS).text).not.toContain(warning)
+      expect(filtersPanel(locale, CHAT, DEFAULT_FILTERS, true).text).toContain(warning)
+    }
   })
 
   it('the root panel says what the filters are and opens them', () => {

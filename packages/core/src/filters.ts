@@ -78,11 +78,16 @@ export interface ChatFilters {
   action: FilterAction
   /** Filters touch newcomers only; members with standing are not filtered at all. */
   newcomersOnly: boolean
+  /**
+   * Remove Telegram's own "X joined" / "X left" lines. Tidying, not a rule about
+   * anybody's message: it never makes the filters active.
+   */
+  hideMemberLines: boolean
 }
 
 export const DEFAULT_FILTERS: ChatFilters = {
   scripts: [], nameScripts: false, locks: [], words: [], domains: [], flood: null,
-  action: 'delete', newcomersOnly: false
+  action: 'delete', newcomersOnly: false, hideMemberLines: false
 }
 
 export const MAX_WORDS = 200
@@ -176,7 +181,8 @@ export const normalizeFilters = (raw: unknown): ChatFilters => {
     domains: strings(r['domains'], normalizeDomain, MAX_DOMAINS),
     flood: parseFlood(r['flood']),
     action: isOneOf(FILTER_ACTIONS, r['action']) ? r['action'] : 'delete',
-    newcomersOnly: r['newcomersOnly'] === true
+    newcomersOnly: r['newcomersOnly'] === true,
+    hideMemberLines: r['hideMemberLines'] === true
   }
 }
 

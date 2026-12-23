@@ -79,6 +79,7 @@ import { LlmHealth } from './llm-health.js'
 import { refusesTheReceiver, telegramErrorName } from './telegram-error.js'
 import { adminReportAnswer, channelReportRoute, reportPath, reportTellsNoRights, reportVoteRoute, rulesFirst } from './report-route.js'
 import { sendWithReplyFallback } from './reply-fallback.js'
+import { isMemberLine, MemberLineSweeper, MEMBER_LINE_BATCH_MS, MEMBER_LINE_TTL_MS } from './member-lines.js'
 import { captchaLift, readMemberRestriction } from './captcha-lift.js'
 import { MemberFactsCache, adminNameIsPublic, isAnonymousAdminSender, type MemberFacts } from './member-facts.js'
 import { inTopic, topicParams } from './topic-scope.js'
@@ -1822,6 +1823,29 @@ const expireStaleVotes = async (): Promise<void> => {
   }
 }
 
+const memberLines = new MemberLineSweeper(async (chatId, messageIds) => {
+  await gateway.tg.deleteMessagesById(chatId, messageIds).catch((err: unknown) => {
+    log.info('member_lines_kept', { chatId, count: messageIds.length, error: telegramErrorName(err) })
+  })
+  for (const id of messageIds) {
+    await store.unscheduleDeletion(chatId, id).catch(() => { /* sweep / TTL collects it */ })
+  }
+})
+
+/** The row is only for a restart, so it falls due after the batch has had its turn. */
+const MEMBER_LINE_BACKSTOP_MS = MEMBER_LINE_BATCH_MS + MEMBER_LINE_TTL_MS + 30 * 1000
+
+/** Take down a join or leave line, where the chat asked for that. */
+const tidyMemberLine = async (chatId: number, messageId: number): Promise<void> => {
+  if (!(await currentFilters(chatId)).hideMemberLines) return
+  memberLines.add(chatId, messageId)
+  await store.scheduleDeletion({
+    chatId, messageId, delayMs: MEMBER_LINE_BACKSTOP_MS, source: 'member_line'
+  }).catch((err: unknown) => {
+    log.warn('schedule_deletion_unrecorded', { chatId, messageId, source: 'member_line', err: String(err) })
+  })
+}
+
 /** Backstop sweep: delete everything whose deleteAt has passed. */
 const processDueDeletions = async (): Promise<void> => {
   const due = await store.claimDueDeletions(200).catch(() => [])
@@ -2775,6 +2799,12 @@ const currentFilters = async (chatId: number): Promise<ChatFilters> => {
   return groupDocToChatPolicy(groupDoc as never).filters ?? normalizeFilters(null)
 }
 
+/** Asked of Telegram, not of `rights`: no refusal is on record until one happens. */
+const cannotDeleteIn = async (chatId: number): Promise<boolean> => {
+  const member = await gateway.tg.getChatMember({ chatId, userId: selfId }).catch(() => null)
+  return member !== null && !grantedRights(member).canDelete
+}
+
 const renderFilters = async (
   locale: Locale, chatId: number, screen: FilterScreen, page = 0
 ): Promise<ViewMessage> => {
@@ -2787,7 +2817,7 @@ const renderFilters = async (
         ? filterListPanel(locale, chatId, 'words', filters.words, page)
         : screen === 'flt_dl'
           ? filterListPanel(locale, chatId, 'domains', filters.domains, page)
-          : filtersPanel(locale, chatId, filters)
+          : filtersPanel(locale, chatId, filters, filters.hideMemberLines && await cannotDeleteIn(chatId))
   return forChat(locale, chatId, view)
 }
 
@@ -2834,6 +2864,7 @@ const applyFilterTap = (current: ChatFilters, action: string, value: string): Ch
   }
   if (action === 'flt_a' && has(FILTER_ACTIONS, value)) return { ...current, action: value }
   if (action === 'flt_new') return { ...current, newcomersOnly: !current.newcomersOnly }
+  if (action === 'flt_ml') return { ...current, hideMemberLines: !current.hideMemberLines }
   if (action === 'flt_name') return { ...current, nameScripts: !current.nameScripts }
   if (action === 'flt_fl') {
     if (value === 'off') return { ...current, flood: null }
@@ -7292,6 +7323,7 @@ const handleMessageHere = async ({ message, isEdit, albumSiblings }: IncomingMes
       if (outcome !== null) log.info('chat_migrated', { ...migration, outcome })
       return
     }
+    if (!isEdit && isMemberLine(message.action)) void tidyMemberLine(chat.id, message.id)
     const joiners = await extractJoiners(message)
     if (joiners.length > 0) {
       const rate = joinRate.note(chat.id, joiners.length, joiners.map((joiner) => joiner.id))
