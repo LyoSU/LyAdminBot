@@ -28,7 +28,7 @@ import {
 } from './signals/user.js'
 import { profileHasCase } from './signals/account-verdict.js'
 import {
-  farmHoldVia, isFarmShapedProfile, wouldHoldDespiteCaptchaOff
+  farmHoldVia, isFarmShapedProfile, restsOnListingAlone, wouldHoldDespiteCaptchaOff
 } from './account-screen-policy.js'
 import { extractBioSignals } from './signals/bio.js'
 import { extractLinkedChannelSignals } from './signals/channel.js'
@@ -2016,7 +2016,11 @@ const evaluateCapped = async (
    * 35 008 deterministic verdicts in three days, most of them an external-ban
    * listing that says nothing about a picture.
    */
-  const ruleContext = { lowInformation, staleExternalBan: isStaleExternalBan(input.user) }
+  // A chat that disputes the lists gets the treatment of a stale listing: the
+  // person may have just answered the question at the door, and banning their
+  // first word would make that question a trap.
+  const listingDisputed = input.policy.externalListDisputed === true && restsOnListingAlone(signals)
+  const ruleContext = { lowInformation, staleExternalBan: listingDisputed || isStaleExternalBan(input.user) }
   let deterministic = applyDeterministicRules(signals, ruleContext)
   if (!deterministic) {
     await Promise.all([screenProfileReuse(), screenProfileMedia()])

@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
 import {
   accountScreenAllowed, accountScreenRemoves, accountScreenUnasked, hardVerdictSourceOf,
-  farmHoldVia, wouldHoldDespiteCaptchaOff
+  farmHoldVia, wouldHoldDespiteCaptchaOff, chatDisputesListing, restsOnListingAlone,
+  LISTING_DISPUTE_MIN_ACCOUNTS
 } from './account-screen-policy.js'
 
 const chat = (over: Partial<Parameters<typeof accountScreenAllowed>[1]> = {}) => ({
@@ -315,5 +316,41 @@ describe('wouldHoldDespiteCaptchaOff', () => {
       // No road without the network's refusal: a member is never held here.
       if (!blockers.includes('sender_not_participant')) expect(via).toBeNull()
     }))
+  })
+})
+
+describe('a chat whose admins keep undoing bans made on a listing', () => {
+  it('is heard at three accounts, not at two', () => {
+    expect(chatDisputesListing({ overturned: 2, standing: 0 })).toBe(false)
+    expect(chatDisputesListing({ overturned: 3, standing: 0 })).toBe(true)
+  })
+
+  it('is not a busy chat with a few mistakes', () => {
+    expect(chatDisputesListing({ overturned: 3, standing: 245 })).toBe(false)
+    expect(chatDisputesListing({ overturned: 8, standing: 29 })).toBe(true)
+  })
+
+  it('stays decided when the bans stop, since the question replaced them', () => {
+    fc.assert(fc.property(fc.nat(100), fc.nat(1000), fc.nat(1000), (overturned, standing, fewer) => {
+      if (!chatDisputesListing({ overturned, standing })) return
+      expect(overturned).toBeGreaterThanOrEqual(LISTING_DISPUTE_MIN_ACCOUNTS)
+      expect(chatDisputesListing({ overturned, standing: Math.min(standing, fewer) })).toBe(true)
+    }))
+  })
+
+  it('refuses a ban resting on the lists, and no other', () => {
+    const disputed = chat({ externalListDisputed: true })
+    expect(accountScreenAllowed('ban', disputed, user(), 'third_party')).toBe('external_list_disputed')
+    expect(accountScreenAllowed('ban', disputed, user(), 'platform')).toBe('allow')
+    expect(accountScreenAllowed('ban', disputed, user(), 'integrity')).toBe('allow')
+    expect(accountScreenAllowed('gate', disputed, user())).toBe('allow')
+  })
+
+  it('counts a listing as the whole case only when nothing else accuses', () => {
+    const named = (...names: string[]) => names.map((name) => ({ name }))
+    expect(restsOnListingAlone(named('external_ban', 'new_globally'))).toBe(true)
+    expect(restsOnListingAlone(named('external_ban', 'scam_flag'))).toBe(false)
+    expect(restsOnListingAlone(named('external_ban', 'prior_spam_detections'))).toBe(false)
+    expect(restsOnListingAlone(named('new_globally'))).toBe(false)
   })
 })

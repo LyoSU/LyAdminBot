@@ -1751,6 +1751,40 @@ describe('wornRuleIds', () => {
   })
 })
 
+describe('listedArrivalBans', () => {
+  const storeWith = (undone: number[], banned: number[]) => {
+    const asked: { from: string; filter: Record<string, unknown> }[] = []
+    const table = (from: string, ids: number[]) => ({
+      distinct: async (_field: string, filter: Record<string, unknown>) => { asked.push({ from, filter }); return ids }
+    })
+    const store = Object.assign({
+      feedback: table('feedback', undone), decisions: table('decisions', banned)
+    } as unknown as MongoStore, { listedArrivalBans: MongoStore.prototype.listedArrivalBans })
+    return { store, asked }
+  }
+
+  it('counts each account once, and an undone ban is not a standing one', async () => {
+    const { store } = storeWith([1, 2, 3], [2, 3, 4, 5])
+    await expect(store.listedArrivalBans(-100)).resolves.toEqual({ overturned: 3, standing: 2 })
+  })
+
+  it('counts only an admin undoing a door ban made on a listing', async () => {
+    const { store, asked } = storeWith([1], [])
+    await store.listedArrivalBans(-100)
+    expect(asked[0]).toMatchObject({ from: 'feedback', filter: {
+      chatId: -100, kind: 'override_not_spam', source: 'admin',
+      reasonCode: 'listed_arrival', action: 'ban', signals: 'external_ban'
+    } })
+    expect(asked[1]).toMatchObject({ from: 'decisions', filter: { chatId: -100, reasonCode: 'listed_arrival', action: 'ban' } })
+  })
+
+  it('does not read the bans of a chat that undid none', async () => {
+    const { store, asked } = storeWith([], [4, 5])
+    await expect(store.listedArrivalBans(-100)).resolves.toEqual({ overturned: 0, standing: 0 })
+    expect(asked).toHaveLength(1)
+  })
+})
+
 /**
  * Has this sender already been firmly removed in this chat?
  *

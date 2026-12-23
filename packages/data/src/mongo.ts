@@ -3027,6 +3027,26 @@ export class MongoStore {
   }
 
   /**
+   * How a chat's door bans on an external listing have fared: accounts an admin
+   * let back in, and accounts still out. Feeds `chatDisputesListing`.
+   *
+   * Corrections are permanent and read over `sinceDays`; the bans live in
+   * `pipeline_decisions`, so `standing` covers the last 14 days only.
+   */
+  async listedArrivalBans(chatId: number, sinceDays = 90): Promise<{ overturned: number; standing: number }> {
+    const since = new Date(Date.now() - sinceDays * 86_400_000)
+    const door = { chatId, reasonCode: 'listed_arrival', action: 'ban' }
+    const undone = await this.feedback.distinct('userId', {
+      ...door, kind: 'override_not_spam', source: 'admin', signals: 'external_ban', createdAt: { $gte: since }
+    })
+    // Most chats have none, and then the bans do not matter.
+    if (undone.length === 0) return { overturned: 0, standing: 0 }
+    const banned = await this.decisions.distinct('userId', door)
+    const back = new Set(undone.map(Number))
+    return { overturned: back.size, standing: banned.filter((id) => !back.has(Number(id))).length }
+  }
+
+  /**
    * What the bot has done lately, network-wide — the figures behind `/stats`.
    *
    * One `$facet` over one `$match`, so the whole card costs a single pass of the

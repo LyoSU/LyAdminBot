@@ -20,7 +20,7 @@ import {
   classifyUrl, strongestTelegramLink, removesSender, truncate, mediaCategoryOf,
   escalateChannelRecidivism, isChannelSenderId,
   BURST_GREY_FLOOR, ESTABLISHED_MIN_TENURE_DAYS, ESTABLISHED_MIN_MESSAGES,
-  accountVerdict, hasBanGradeAccountVerdict, extractUserSignals, PROFILE_EVIDENCE_SIGNALS,
+  accountVerdict, chatDisputesListing, hasBanGradeAccountVerdict, restsOnListingAlone, extractUserSignals, PROFILE_EVIDENCE_SIGNALS,
   accountScreenAllowed, accountScreenRemoves, accountScreenUnasked, hardVerdictSourceOf, PRESET_THRESHOLDS,
   captchaBlockers, TIMED_BAN_SECONDS, VOTE_WINDOW_SECONDS, LLM_CLEARANCE_TTL_MS, expiryOutcome,
   CHAT_RULING_WINDOW_DAYS, PERSISTENT_ASK_WINDOW_MS,
@@ -5246,6 +5246,11 @@ const arrivalLooks = createProfileRecheckQueue({
   setTimer: (fn, ms) => { setTimeout(fn, ms).unref?.() }
 })
 
+/** A listing is the whole case, and this chat has said that is not enough. */
+const listingRefused = async (chatId: number, signals: Signal[]): Promise<boolean> =>
+  restsOnListingAlone(signals) &&
+  listDisputedIn(chatId, groupDocToChatPolicy(await store.getGroupDoc(chatId).catch(() => null) as never))
+
 const scheduleArrivalLook = (
   chat: Chat, joiner: User, joinMessageId: number, messagesGlobal: number | null
 ): void => {
@@ -5319,7 +5324,9 @@ const scheduleArrivalLook = (
       }
     }
 
-    const verdict = accountVerdict(signals, { hardAccountVerdict: hasBanGradeAccountVerdict(snapshot) })
+    const verdict = accountVerdict(signals, {
+      hardAccountVerdict: hasBanGradeAccountVerdict(snapshot) && !await listingRefused(chat.id, signals)
+    })
     log.info('arrival_look', {
       chatId: chat.id, chat: chat.title ?? undefined, userId: joiner.id, attempt,
       lagMin: Math.round((startedAt - joinedAt) / 60000), verdict,
@@ -5425,7 +5432,9 @@ const banOnRecord = async (p: {
   const standingInChat = p.carry === undefined
     ? undefined
     : await store.getMemberStats(chat.id, target.id).then((s) => s.standingInChat).catch(() => 1)
-  const allowed = accountScreenAllowed(p.carry === undefined ? 'ban' : 'carry', policy, {
+  const externalListDisputed = p.carry === undefined && restsOnListingAlone(signals) &&
+    await listDisputedIn(chat.id, policy)
+  const allowed = accountScreenAllowed(p.carry === undefined ? 'ban' : 'carry', { ...policy, externalListDisputed }, {
     id: target.id, messagesGlobal: p.messagesGlobal,
     ...(standingInChat === undefined ? {} : { standingInChat })
   }, hardVerdictSourceOf(signals), p.carry === undefined ? undefined : {
@@ -6237,7 +6246,9 @@ const screenAccount = async (params: {
 
   // Ban-grade, not merely hard: a listing past STALE_EXTERNAL_BAN_DAYS does not
   // ban at the door, where there is no message to read at all.
-  const doorway = accountVerdict(signals, { hardAccountVerdict: hasBanGradeAccountVerdict(snapshot) })
+  const doorway = accountVerdict(signals, {
+    hardAccountVerdict: hasBanGradeAccountVerdict(snapshot) && !await listingRefused(chat.id, signals)
+  })
   /**
    * The gate bar this screen answers to, and why it is not the doorway's.
    *
@@ -6435,6 +6446,30 @@ const gateExplicitJoiner = async (
 }
 
 /**
+ * The question a listed newcomer gets where the chat's admins keep undoing the
+ * ban (`chatDisputesListing`).
+ *
+ * It waits, like the folder question: an admin may have let the account in while
+ * its owner was away, and silence must not cost anything. The hold lapses by
+ * itself, and then the first message is read like anybody's.
+ */
+const gateListedJoiner = async (
+  chat: Chat, joiner: User, joinMessageId: number, history: { messagesGlobal: number | null } | null
+): Promise<GateOutcome['outcome']> => {
+  if (captchas.peek(chat.id, joiner.id) !== null) return 'gated'
+  const gated = await gateAccount({
+    chat, user: joiner, history,
+    reason: 'listed_arrival', evidence: null,
+    replyToMessageId: joinMessageId > 0 ? joinMessageId : null,
+    seenAtMs: 0
+  }).catch((): GateOutcome => ({ outcome: 'failed' }))
+  if (gated.outcome === 'gated') {
+    await store.noteArrivalOutcome(chat.id, joiner.id, 'gated').catch(() => { /* no row */ })
+  }
+  return gated.outcome
+}
+
+/**
  * Ban a joiner at the door when its record alone would ban it unread.
  *
  * The join path read the cached listing and did nothing with it but count it
@@ -6446,12 +6481,13 @@ const gateExplicitJoiner = async (
  * HTTP requests with a 2s ceiling and no Telegram call, so unlike the avatar
  * screen it is not rationed by the surge budget.
  *
- * `banned` when the account was; `messagesGlobal` is its standing, read here
- * anyway and needed by the look that follows.
+ * `banned` when the account was; `asked` when the chat disputes the lists and
+ * the account was put a question instead; `messagesGlobal` is its standing, read
+ * here anyway and needed by the look that follows.
  */
 const banJoinerOnRecord = async (
   chat: Chat, joiner: User, joinMessageId: number, policy: ReturnType<typeof groupDocToChatPolicy>
-): Promise<{ banned: boolean; messagesGlobal: number | null }> => {
+): Promise<{ banned: boolean; asked?: boolean; messagesGlobal: number | null }> => {
   const userDoc = await store.getUserDoc(joiner.id).catch(() => null)
   const history = userDocToHistory(userDoc as never, 0)
   const messagesGlobal = history?.messagesGlobal ?? null
@@ -6477,6 +6513,13 @@ const banJoinerOnRecord = async (
   if (!hasBanGradeAccountVerdict(snapshot)) return { banned: false, messagesGlobal }
 
   const signals = extractUserSignals(snapshot)
+  if (restsOnListingAlone(signals) && await listDisputedIn(chat.id, policy)) {
+    const outcome = await gateListedJoiner(chat, joiner, joinMessageId, history)
+    log.info('listed_arrival', {
+      chatId: chat.id, chat: chat.title ?? undefined, userId: joiner.id, outcome, disputed: true
+    })
+    return { banned: false, asked: outcome === 'gated', messagesGlobal }
+  }
   const saw: Record<string, string | number> = { extban: externalBan ? 'listed' : 'none' }
   const outcome = await banOnRecord({
     chat, target: joiner, signals, evidence: null, evidenceSignal: null, saw,
@@ -6517,20 +6560,21 @@ const banJoinerOnRecord = async (
 const screenJoiners = async (
   chat: Chat, joiners: User[], joinMessageId: number
 ): Promise<void> => {
-  const listed = new Set<number>()
+  // Banned at the door or already holding a question: nothing left to screen.
+  const settled = new Set<number>()
   const groupDoc = await store.getGroupDoc(chat.id).catch(() => null)
   const policy = groupDocToChatPolicy(groupDoc as never)
   for (const joiner of joiners.filter((j) => j.id !== selfId && !j.isBot).slice(0, ARRIVALS_RECORDED_MAX)) {
     const door = await banJoinerOnRecord(chat, joiner, joinMessageId, policy)
-      .catch(() => ({ banned: false, messagesGlobal: null }))
-    if (door.banned) listed.add(joiner.id)
+      .catch((): Awaited<ReturnType<typeof banJoinerOnRecord>> => ({ banned: false, messagesGlobal: null }))
+    if (door.banned || door.asked === true) settled.add(joiner.id)
     else if (policy.enabled) scheduleArrivalLook(chat, joiner, joinMessageId, door.messagesGlobal)
   }
 
   // A bulk add can carry dozens of users; screening all of them sequentially
   // would stall the update loop and burn a moderation call each. The cap keeps
   // the join path bounded — the authoritative check still runs per message.
-  const candidates = joiners.filter((joiner) => joiner.id !== selfId && !listed.has(joiner.id))
+  const candidates = joiners.filter((joiner) => joiner.id !== selfId && !settled.has(joiner.id))
   const granted = Math.min(JOIN_SCREEN_MAX, joinRate.claimScreening(chat.id, candidates.length))
   for (const joiner of candidates.slice(0, granted)) {
     const history = await store.getUserDoc(joiner.id)
@@ -7165,6 +7209,29 @@ const wornRulesFor = async (chatId: number): Promise<string[]> => {
   if (wornRulesCache.size > 2000) {
     const oldest = wornRulesCache.keys().next()
     if (oldest.done !== true) wornRulesCache.delete(oldest.value)
+  }
+  return value
+}
+
+/**
+ * Whether this chat's admins keep undoing bans made on a listing alone — see
+ * `chatDisputesListing`. Cached like the worn rules, and for the same reason.
+ *
+ * Never where the captcha is off: the ban is replaced by a question, and there
+ * nobody could be asked.
+ */
+const listDisputeCache = new Map<number, { value: boolean; expiresMs: number }>()
+const listDisputedIn = async (chatId: number, policy: { captchaEnabled: boolean }): Promise<boolean> => {
+  if (!policy.captchaEnabled || !config.ephemeralCaptcha) return false
+  const hit = listDisputeCache.get(chatId)
+  if (hit !== undefined && hit.expiresMs > Date.now()) return hit.value
+  const value = await store.listedArrivalBans(chatId).then(chatDisputesListing)
+    .catch(() => hit?.value ?? false)
+  listDisputeCache.delete(chatId)
+  listDisputeCache.set(chatId, { value, expiresMs: Date.now() + WORN_RULES_TTL_MS })
+  if (listDisputeCache.size > 2000) {
+    const oldest = listDisputeCache.keys().next()
+    if (oldest.done !== true) listDisputeCache.delete(oldest.value)
   }
   return value
 }
@@ -8146,7 +8213,9 @@ const handleMessageHere = async ({ message, isEdit, albumSiblings }: IncomingMes
     policy: {
       ...policy,
       ephemeralCaptcha: config.ephemeralCaptcha,
-      wornRuleIds: await wornRulesFor(chat.id)
+      wornRuleIds: await wornRulesFor(chat.id),
+      // Asked only about a listed sender; for everybody else it changes nothing.
+      externalListDisputed: user.externalBan?.banned === true && await listDisputedIn(chat.id, policy)
     },
     enrichment: {
       bio: profile.bio,

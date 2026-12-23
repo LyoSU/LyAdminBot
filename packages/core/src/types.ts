@@ -622,6 +622,12 @@ export interface ChatPolicy {
    * sender in this chat. Optional: absent means nothing is worn.
    */
   wornRuleIds?: string[]
+  /**
+   * This chat's admins keep undoing bans made on an external listing alone
+   * (`chatDisputesListing`). The listing keeps its weight in the score, but the
+   * message is read before anything is done. Optional: absent means no.
+   */
+  externalListDisputed?: boolean
   /** House-rule filters (scripts, locks, words, flood). Absent means none are on. */
   filters?: ChatFilters
   /** Warning limit and what it leads to. Absent means the defaults. */

@@ -4907,6 +4907,45 @@ describe('evaluateMessage — a worn deterministic rule stops removing senders',
   })
 })
 
+describe('evaluateMessage — a chat that disputes the external lists', () => {
+  const listed = {
+    ...newcomer,
+    externalBan: { banned: true, bannedAt: null, offenses: 1, sources: ['lols' as const] }
+  }
+  const policy = { externalListDisputed: true }
+  const says = (pSpam: number, reasonCode: 'legit_conversation' | 'job_scam') => ({
+    llm: { classify: async () => ({ pSpam, reasonCode, evidence: null, cached: false }) }
+  })
+  const ordinary = { text: 'Доброго дня, підкажіть, будь ласка, до котрої працює міська бібліотека?' }
+
+  it('reads a listed newcomer instead of banning them unread', async () => {
+    const v = await evaluateMessage(makeInput({ msg: ordinary, user: listed, policy }), says(0.03, 'legit_conversation'))
+    expect(v.ruleId).not.toBe('external_ban_new')
+    expect(v.action).toBe('none')
+  })
+
+  it('still acts on spam from the same account', async () => {
+    const v = await evaluateMessage(makeInput({
+      msg: { text: 'Шукаю людей на просту роботу, 15000 на руки щодня, пишіть в особисті' }, user: listed, policy
+    }), says(0.97, 'job_scam'))
+    expect(['ban', 'kick', 'mute', 'delete']).toContain(v.action)
+  })
+
+  it('does not spare an account Telegram flagged as well', async () => {
+    const v = await evaluateMessage(makeInput({
+      msg: ordinary, policy,
+      user: { ...listed, flags: { scam: true, fake: false, restricted: false, verified: false, premium: false, bot: false } }
+    }), says(0.03, 'legit_conversation'))
+    expect(v.ruleId).toBe('scam_flag_new')
+    expect(v.action).toBe('ban')
+  })
+
+  it('a chat that said nothing bans as before', async () => {
+    const v = await evaluateMessage(makeInput({ msg: ordinary, user: listed }), says(0.03, 'legit_conversation'))
+    expect(v.ruleId).toBe('external_ban_new')
+  })
+})
+
 describe('evaluateMessage — the classifier as sole witness', () => {
   // Newness only, no link, no repeat: every content-reading stage finds
   // nothing, so the arithmetic stays under `LLM_SOLE_WITNESS_SCORE` and the

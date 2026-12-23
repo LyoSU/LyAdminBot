@@ -36,6 +36,8 @@ export interface AccountScreenChat {
   captchaEnabled: boolean
   /** Whether this chat honours external ban databases (lols/CAS). */
   externalBanEnabled: boolean
+  /** Its admins keep undoing door bans made on a listing: `chatDisputesListing`. */
+  externalListDisputed?: boolean
   trustedUserIds: readonly number[]
 }
 
@@ -75,6 +77,7 @@ export type HardVerdictSource = 'third_party' | 'platform' | 'integrity'
 export type AccountScreenRefusal =
   | 'antispam_off'
   | 'external_ban_off'
+  | 'external_list_disputed'
   | 'captcha_off'
   | 'trusted'
   | 'established'
@@ -115,6 +118,7 @@ export const accountScreenAllowed = (
 
   if (action === 'ban') {
     if (hardVerdictSource === 'third_party' && !chat.externalBanEnabled) return 'external_ban_off'
+    if (hardVerdictSource === 'third_party' && chat.externalListDisputed === true) return 'external_list_disputed'
     return 'allow'
   }
 
@@ -156,6 +160,40 @@ export const hardVerdictSourceOf = (
   for (const name of names) if (THIRD_PARTY_VERDICT_SIGNALS.has(name as never)) return 'third_party'
   return 'integrity'
 }
+
+/**
+ * Whether a listing (lols/CAS) is all there is against the account: Telegram
+ * has not flagged it and we have not caught it ourselves.
+ */
+export const restsOnListingAlone = (signals: readonly { name: string }[]): boolean =>
+  hardVerdictSourceOf(signals) === 'third_party' &&
+  !signals.some((s) => s.name === 'prior_spam_detections')
+
+/** Different accounts an admin must have let back in before the chat is heard. */
+export const LISTING_DISPUTE_MIN_ACCOUNTS = 3
+/** And the share of the chat's door bans they must make up. */
+export const LISTING_DISPUTE_MIN_SHARE = 0.1
+
+/**
+ * Whether a chat's admins have shown that a listing alone is no reason to ban
+ * there. Such a chat asks a listed newcomer instead (`gateListedJoiner`), and
+ * reads their first message rather than banning on it.
+ *
+ * 7 days to 2026-12-23: one chat undid 17 of its 21 door bans; every other chat
+ * together undid 3 of more than 600. Each was a different account, so the trust
+ * an undo grants never helped the next one.
+ *
+ * The share protects a busy chat. One removes some 120 listed accounts a week,
+ * and three corrections there are three mistakes, not a view of the lists. It
+ * is low because corrections were under-counted until 2026-12-21.
+ *
+ * `standing` is the door bans nobody undid. Once the chat is asked instead of
+ * banned for, there are no new ones, so the answer does not flip back by itself
+ * before the corrections age out.
+ */
+export const chatDisputesListing = (bans: { overturned: number; standing: number }): boolean =>
+  bans.overturned >= LISTING_DISPUTE_MIN_ACCOUNTS &&
+  bans.overturned / (bans.overturned + bans.standing) >= LISTING_DISPUTE_MIN_SHARE
 
 /**
  * Which message an account-screen outcome takes with it, if any.
