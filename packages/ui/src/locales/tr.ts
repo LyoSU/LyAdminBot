@@ -189,6 +189,19 @@ export const tr: Locale = {
     }
   },
 
+  rightsPm: {
+    title: (chat) => `“<b>${chat}</b>” sohbeti: spam'ı kaldıramıyorum.`,
+    cost: (accounts) => `Bu yüzden son bir haftada ${accounts} hesabı çıkaramadım.`,
+    how: '“Yetki ver”e dokun, bu sohbeti seç ve onayla. Aynısını grubun yönetici listesinden de yapabilirsin.',
+    grantButton: '🛡 Yetki ver',
+    checkButton: '🔄 Kontrol et',
+    muteButton: '🔕 Hatırlatma',
+    done: (chat) => `✅ “<b>${chat}</b>” sohbeti: yetkilerim tamam, spam'ı kaldırmaya devam ediyorum.`,
+    muted: (chat) => `🔕 “<b>${chat}</b>” sohbetindeki yetkileri bir daha hatırlatmayacağım. İstediğin zaman grubun yönetici listesinden verebilirsin.`,
+    notYet: 'Henüz değişiklik yok.',
+    unknown: 'Telegram yanıt vermedi. Bir dakika sonra tekrar dene.'
+  },
+
   reasons: {
     job_scam: 'dolandırıcı bir iş teklifine benziyor',
     crypto_scam: 'kripto dolandırıcılığı',

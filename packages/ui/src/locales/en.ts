@@ -193,6 +193,19 @@ export const en: Locale = {
     }
   },
 
+  rightsPm: {
+    title: (chat) => `Chat “<b>${chat}</b>”: I can't remove spam there.`,
+    cost: (accounts) => `Because of this, I couldn't remove ${accounts} accounts over the last week.`,
+    how: "Tap “Grant rights”, pick this chat and confirm. You can also do it in the group's administrator list.",
+    grantButton: '🛡 Grant rights',
+    checkButton: '🔄 Check again',
+    muteButton: "🔕 Don't remind me",
+    done: (chat) => `✅ Chat “<b>${chat}</b>”: I have the rights now and will keep removing spam.`,
+    muted: (chat) => `🔕 I won't remind you about rights in “<b>${chat}</b>” again. You can grant them any time in the group's administrator list.`,
+    notYet: 'No change yet.',
+    unknown: 'Telegram did not answer. Try again in a minute.'
+  },
+
   reasons: {
     job_scam: 'looks like a job scam',
     crypto_scam: 'crypto scam',

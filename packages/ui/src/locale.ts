@@ -257,6 +257,25 @@ export interface Locale {
     missingRights: (gap: { deleteBlocked: boolean; senderBlocked: boolean; accounts: number }) => string
   }
 
+  /** The private note to one admin about missing rights. Titles come escaped. */
+  rightsPm: {
+    title: (chat: string) => string
+    /** `accounts` is always at least three, see `RIGHTS_PM_MIN_ACCOUNTS`. */
+    cost: (accounts: number) => string
+    how: string
+    grantButton: string
+    checkButton: string
+    muteButton: string
+    /** Replaces the note once the rights are there. */
+    done: (chat: string) => string
+    /** Replaces the note after "don't remind". */
+    muted: (chat: string) => string
+    /** Toast; followed by the line naming what is still missing. */
+    notYet: string
+    /** Toast when Telegram did not answer. */
+    unknown: string
+  }
+
   reasons: Record<string, string>
   reasonFallback: string
 

@@ -85,7 +85,9 @@ export const callbackData = {
   /** An admin's answer to a cohort card or notice; `key` names it, not the people on it. */
   cohort: (chatId: number, key: string, act: 'ban' | 'keep' | 'undo'): string => `coh:${chatId}:${key}:${act}`,
   /** Lift the newest warning of `userId` — the button on a warning notice. Admins only. */
-  warnUndo: (chatId: number, userId: number): string => `wrn:${chatId}:${userId}`
+  warnUndo: (chatId: number, userId: number): string => `wrn:${chatId}:${userId}`,
+  /** The private note about missing rights: look again, or never remind. */
+  rightsPm: (chatId: number, act: 'check' | 'mute'): string => `rpm:${chatId}:${act}`
 }
 
 /** For app-layer strings that interpolate user-controlled text into HTML. */
@@ -164,6 +166,31 @@ export const startCard = (
     [
       { text: locale.start.helpButton, data: callbackData.help() },
       { text: locale.start.langButton, data: callbackData.langPicker() }
+    ]
+  ]
+})
+
+/**
+ * The private note to an admin whose chat keeps the bot from working. The link
+ * opens Telegram's own picker with the two rights already asked for.
+ */
+export const rightsPmView = (
+  locale: Locale, chatId: number, chatTitle: string, botUsername: string,
+  gap: { deleteBlocked: boolean; senderBlocked: boolean }, accounts: number
+): ViewMessage => ({
+  text: [
+    locale.rightsPm.title(escapeHtml(chatTitle)),
+    locale.settings.rightsMissing(gap),
+    '',
+    locale.rightsPm.cost(accounts),
+    '',
+    locale.rightsPm.how
+  ].join('\n'),
+  buttons: [
+    [{ text: locale.rightsPm.grantButton, url: `https://t.me/${botUsername}?startgroup=add&admin=delete_messages+restrict_members` }],
+    [
+      { text: locale.rightsPm.checkButton, data: callbackData.rightsPm(chatId, 'check') },
+      { text: locale.rightsPm.muteButton, data: callbackData.rightsPm(chatId, 'mute') }
     ]
   ]
 })

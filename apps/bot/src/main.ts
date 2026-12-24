@@ -54,7 +54,7 @@ import {
 } from '@lyadmin/data'
 import {
   captchaPrompt, chatActionsView, chatArrivalsView, ARRIVALS_SHOWN, arrivalBannable, arrivalSilent, type ArrivalEntry, cohortCard, cohortNotice, CHAT_ACTIONS_SHOWN, compactNotification, escapeHtml as escapeName, helpView,
-  langPanel, langPicker, parseCallback, resolveLocale, settingsDeepLink, settingsPanel, antispamPanel, bananPanel,
+  langPanel, langPicker, parseCallback, resolveLocale, settingsDeepLink, settingsPanel, antispamPanel, bananPanel, rightsPmView,
   filtersPanel, filterScriptsPanel, filterLocksPanel, filterListPanel, entryTag, FILTER_LIST_PAGE,
   warnPanel, warnNotice, rulesPanel, rulesView,
   nameIsPromo, ownRestrictionsView, OWN_RESTRICTIONS_SHOWN, startCard, startGroupHint, statsCard, topList, userMention, userProfileCard, votePrompt, voteResult,
@@ -65,6 +65,9 @@ import {
 import { loadConfig } from './config.js'
 import { JoinRequestLedger, createScreenLimiter } from './join-request.js'
 import { registerBotCommands } from './commands.js'
+import {
+  RIGHTS_PM_WINDOW_MS, isPoliteHour, missingRightsOf, recentlyWritten, rightsPmDue, rightsPmRecipients
+} from './rights-pm.js'
 import { createStatsCache } from './stats-cache.js'
 import { createNoVotersShadow } from './novoters-shadow.js'
 import { formatDuration, parseBananDuration } from './duration.js'
@@ -2071,6 +2074,88 @@ const probeRights = async (chatId: number): Promise<boolean> => {
   const lifted = rights.noteProbe(chatId, granted)
   if (lifted.length > 0) log.info('rights_restored', { chatId, lifted, missing: grantedShape(granted) })
   return !rights.cannotEnforce(chatId)
+}
+
+/** The rights missing in this chat as Telegram says now; `unknown` when it does not say. */
+const liveMissingRights = async (chatId: number): Promise<{
+  gap: ReturnType<typeof missingRightsOf>; bot: { isAdmin: boolean; promotedBy: number | null }
+} | 'unknown'> => {
+  const member = await gateway.tg.getChatMember({ chatId, userId: selfId }).catch(() => null)
+  // Not in the chat any more: there is nothing to ask for.
+  if (!member || member.status === 'left' || member.status === 'banned') return 'unknown'
+  const isAdmin = member.status === 'admin'
+  return {
+    gap: missingRightsOf(grantedRights(member)),
+    bot: { isAdmin, promotedBy: isAdmin ? member.promotedBy?.id ?? null : null }
+  }
+}
+
+/** The note has done its work: say so in its place, and start the count anew. */
+const settleRightsPm = async (chatId: number, to: number, messageId: number, at: number, locale: Locale): Promise<void> => {
+  await store.saveRightsPm(chatId, { at, count: 0, to, messageId: null, muted: false })
+  const title = await chatTitleFor(chatId) ?? String(chatId)
+  await tgEditMessage({ chatId: to, message: messageId, text: viewHtml(locale.rightsPm.done(escapeName(title))) })
+    .catch(() => { /* deleted by the reader */ })
+}
+
+/**
+ * Write to one admin of each chat that keeps refusing us. The rules, and why
+ * there are so many of them, are in `rights-pm.ts`.
+ */
+const sweepRightsPm = async (): Promise<void> => {
+  const now = Date.now()
+  if (!isPoliteHour(new Date(now)) || selfUsername === null) return
+  const states = await store.rightsPmStates()
+  for (const [chatId, state] of states) {
+    if (state.to === null || state.messageId === null || state.muted) continue
+    const live = await liveMissingRights(chatId)
+    if (live === 'unknown' || live.gap !== null) continue
+    const settled = { ...state, count: 0, messageId: null }
+    await settleRightsPm(chatId, state.to, state.messageId, state.at, await localeFor(state.to, null))
+    states.set(chatId, settled)
+    log.info('rights_pm_settled', { chatId, via: 'sweep' })
+  }
+
+  const written = recentlyWritten(states.values(), now)
+  for (const [chatId, accounts] of await store.refusedAccounts(new Date(now - RIGHTS_PM_WINDOW_MS))) {
+    const state = states.get(chatId) ?? null
+    if (!rightsPmDue(state, accounts, now)) continue
+    const live = await liveMissingRights(chatId)
+    if (live === 'unknown' || live.gap === null) continue
+    const admins = await gateway.tg.getChatMembers(chatId, { type: 'admins' }).catch(() => null)
+    if (admins === null) continue
+    const people = rightsPmRecipients(live.bot, admins.map((m) => ({
+      id: m.user.id, isBot: m.user.isBot, isCreator: m.status === 'creator',
+      canAddAdmins: m.permissions?.addAdmins === true
+    })))
+    if (people.some((id) => written.has(id))) continue
+
+    // Remembered before anything is sent: a write lost afterwards would repeat
+    // the message on every sweep.
+    const tried = { at: now, count: state?.count ?? 0, to: null, messageId: null, muted: false }
+    if (!await store.saveRightsPm(chatId, tried).catch(() => false)) continue
+    const groupDoc = await store.getGroupDoc(chatId).catch(() => null)
+    const chatCode = (groupDoc as { settings?: { locale?: string } } | null)?.settings?.locale ?? null
+    const title = await chatTitleFor(chatId) ?? String(chatId)
+    let sentTo: number | null = null
+    let error: string | undefined
+    for (const userId of people) {
+      const view = rightsPmView(await localeFor(userId, chatCode), chatId, title, selfUsername, live.gap, accounts)
+      const sent = await tgSendText(userId, viewHtml(view.text), {
+        replyMarkup: toKeyboard(view.buttons), disableWebPreview: true, silent: true
+      }).catch((err: unknown) => { error = telegramErrorName(err); return null })
+      if (!sent) continue
+      sentTo = userId
+      written.add(userId)
+      await store.saveRightsPm(chatId, { ...tried, count: tried.count + 1, to: userId, messageId: sent.id })
+        .catch(() => { /* `tried` stands: at worst a week's silence */ })
+      break
+    }
+    log.info('rights_pm', {
+      chatId, chat: title, accounts, candidates: people.length, delivered: sentTo !== null,
+      ...(sentTo === null && error !== undefined ? { error } : {})
+    })
+  }
 }
 
 /**
@@ -9621,6 +9706,41 @@ const wireCallbacks = (): void => {
       return
     }
 
+    // The private note about missing rights: look again, or never remind.
+    if (kind === 'rpm') {
+      const [chatIdRaw = '', act = ''] = parts
+      const chatId = Number(chatIdRaw)
+      if (!Number.isSafeInteger(chatId) || !(await isChatAdmin(chatId, query.user.id))) {
+        await query.answer({ text: locale.notification.adminOnly, alert: true })
+        return
+      }
+      if (act === 'mute') {
+        await store.muteRightsPm(chatId)
+        log.info('rights_pm_muted', { chatId, by: query.user.id })
+        const title = await chatTitleFor(chatId) ?? String(chatId)
+        await tgEditMessage({
+          chatId: query.user.id, message: query.messageId, text: viewHtml(locale.rightsPm.muted(escapeName(title)))
+        }).catch(() => { /* gone */ })
+        await query.answer({})
+        return
+      }
+      const live = await liveMissingRights(chatId)
+      if (live === 'unknown') {
+        await query.answer({ text: locale.rightsPm.unknown })
+        return
+      }
+      if (live.gap !== null) {
+        await query.answer({ text: `${locale.rightsPm.notYet} ${locale.settings.rightsMissing(live.gap)}`, alert: true })
+        return
+      }
+      // Lifts the recorded refusal now instead of at the next due lookup.
+      rights.noteProbe(chatId, { canDelete: true, canRestrict: true })
+      await settleRightsPm(chatId, query.user.id, query.messageId, Date.now(), locale)
+      log.info('rights_pm_settled', { chatId, via: 'button' })
+      await query.answer({})
+      return
+    }
+
     if (kind === 'coh') {
       const [chatIdRaw = '', key = '', act = ''] = parts
       const chatId = Number(chatIdRaw)
@@ -10295,6 +10415,14 @@ const main = async (): Promise<void> => {
     log.info('join_sources', { ...joinWitness.drain() })
   }, DUPLICATE_REPORT_MS)
   joinSourcesTimer.unref?.()
+
+  // The first look waits a few minutes, so a deploy does not coincide with it.
+  const rightsPm = (): void => {
+    void sweepRightsPm().catch((err: unknown) => { log.warn('rights_pm_failed', { error: telegramErrorName(err) }) })
+  }
+  setTimeout(rightsPm, 5 * 60 * 1000).unref?.()
+  const rightsPmTimer = setInterval(rightsPm, 3 * 60 * 60 * 1000)
+  rightsPmTimer.unref?.()
 
   const reactionTimer = setInterval(() => { void flushReactions() }, REACTION_FLUSH_MS)
   reactionTimer.unref?.()

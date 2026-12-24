@@ -503,6 +503,15 @@ const PUNISHING_ACTIONS = [...REMOVAL_ACTIONS, 'delete']
 /** An aggregation cell as a count: absent or non-numeric means none happened. */
 const countOf = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
 
+/** `groups.rightsPm`, see `rights-pm.ts` in the bot. */
+export interface RightsPmRecord {
+  at: number
+  count: number
+  to: number | null
+  messageId: number | null
+  muted: boolean
+}
+
 export class MongoStore {
   private client: MongoClient | null = null
   private db: Db | null = null
@@ -3044,6 +3053,44 @@ export class MongoStore {
     const banned = await this.decisions.distinct('userId', door)
     const back = new Set(undone.map(Number))
     return { overturned: back.size, standing: banned.filter((id) => !back.has(Number(id))).length }
+  }
+
+  /**
+   * Distinct accounts each chat would not let us act on since `since`: an act
+   * refused for want of rights, or a ban by account that did not go through.
+   * The second kind stores no reason, so the caller confirms with a live lookup.
+   */
+  async refusedAccounts(since: Date): Promise<Map<number, number>> {
+    const rows = await this.decisions.aggregate([
+      { $match: { createdAt: { $gte: since }, $or: [{ 'execution.failed': /:rights$/ }, { 'meta.screen': 'ban_failed' }] } },
+      { $group: { _id: { chatId: '$chatId', userId: '$userId' } } },
+      { $group: { _id: '$_id.chatId', accounts: { $sum: 1 } } }
+    ]).toArray()
+    return new Map(rows.map((r) => [Number(r['_id']), Number(r['accounts'])]))
+  }
+
+  /** Chats whose admin was written to in private about missing rights. */
+  async rightsPmStates(): Promise<Map<number, RightsPmRecord>> {
+    const docs = await this.groups.find(
+      { rightsPm: { $exists: true } }, { projection: { group_id: 1, rightsPm: 1 } }
+    ).toArray()
+    return new Map(docs.map((d) => {
+      const s = (d['rightsPm'] ?? {}) as Partial<RightsPmRecord>
+      return [Number(d['group_id']), {
+        at: Number(s.at ?? 0), count: Number(s.count ?? 0),
+        to: s.to ?? null, messageId: s.messageId ?? null, muted: s.muted === true
+      }]
+    }))
+  }
+
+  /** False when there is no such chat on record, so nothing was remembered. */
+  async saveRightsPm(chatId: number, state: RightsPmRecord): Promise<boolean> {
+    const done = await this.groups.updateOne({ group_id: chatId }, { $set: { rightsPm: state } })
+    return done.matchedCount > 0
+  }
+
+  async muteRightsPm(chatId: number): Promise<void> {
+    await this.groups.updateOne({ group_id: chatId }, { $set: { 'rightsPm.muted': true } })
   }
 
   /**
