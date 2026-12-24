@@ -53,7 +53,7 @@ import {
   HARD_VOICE_SIGNALS, SOFT_VOICE_HOLD_BELOW, PERSISTENT_ASK_MIN_PRIOR,
   SELF_PRESENTATION_SIGNALS,
   PRESET_THRESHOLDS, captchaBlockers, chatToleratesAct, TIMED_BAN_SECONDS,
-  VOTE_SKIP_REASON_CODES,
+  VOTE_SKIP_MIN_PSPAM, VOTE_SKIP_REASON_CODES,
   type PolicyDecision, type PolicyInput
 } from './policy.js'
 import { burstBlob, burstSignals } from './signals/burst.js'
@@ -1142,10 +1142,11 @@ const evaluateCapped = async (
      * fortnight to 2026-10-14. The verdict stands as the policy made it (the
      * timed ban or mute, or the delete a trusted sender is capped at, which
      * `mayResolveWithoutVote` excludes anyway) and no vote is added.
+     * Only a word the model is sure of: see `VOTE_SKIP_MIN_PSPAM`.
      * `shared_profile_photo` is not handled here: it never reaches this stage
      * as an act, the floor builds it; see `floorNetworkFact`.
      */
-    if (verdict.reasonCode === 'job_scam' && mayResolveWithoutVote(verdict)) {
+    if (verdict.reasonCode === 'job_scam' && verdict.pSpam >= VOTE_SKIP_MIN_PSPAM && mayResolveWithoutVote(verdict)) {
       meta['voteSkipped'] = verdict.reasonCode
       meta['cappedSoleWitnessLifted'] = true
       return verdict

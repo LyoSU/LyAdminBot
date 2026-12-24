@@ -481,6 +481,18 @@ export const SOFT_VOICE_HOLD_BELOW = 0.85
  */
 export const VOTE_SKIP_MIN_AGREEMENT = 0.97
 export const VOTE_SKIP_MIN_LABELS = 200
+/**
+ * Below this the classifier's lone `job_scam` word gets the question back.
+ *
+ * The numbers above were read per reason code and never by confidence. The 21
+ * days to 2026-12-24 hold 389 removals on that word alone: 61 of them below
+ * this line, with two undone by an admin and one more that reads as small talk
+ * under a photo; 328 at or above it, none undone. Nobody was asked about any of
+ * them, so the undone ones are a floor. An unsure word therefore meets the
+ * ordinary sole-witness ceiling: the message goes, the sender is asked and the
+ * chat rules. About three questions a day over the whole network.
+ */
+export const VOTE_SKIP_MIN_PSPAM = 0.93
 export const VOTE_SKIP_REASON_CODES: ReadonlySet<string> = new Set(['job_scam', 'shared_profile_photo'])
 
 /**

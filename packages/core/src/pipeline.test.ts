@@ -11,7 +11,7 @@ import {
 } from './pipeline.js'
 import {
   ARRIVAL_EVIDENCE_SIGNALS, CHAT_RULED_REASON_CODES, HARD_VOICE_SIGNALS, LONE_KICK_HOLD_BELOW, LONE_WORD_HOLD_BELOW, PERSISTENT_ASK_MIN_PRIOR, SOFT_VOICE_HOLD_BELOW, OBSERVED_REPETITION_SIGNALS, OUTSIDE_EVIDENCE_SIGNALS, SELF_PRESENTATION_SIGNALS, isEnforcementAction, removesSender, PRESET_THRESHOLDS, TIMED_BAN_SECONDS, VOTE_SKIP_REASON_CODES,
-  VOTE_SKIP_MIN_AGREEMENT, VOTE_SKIP_MIN_LABELS
+  VOTE_SKIP_MIN_AGREEMENT, VOTE_SKIP_MIN_LABELS, VOTE_SKIP_MIN_PSPAM
 } from './policy.js'
 import { contentEvidence, hasSenderStanding, mayRemoveSender } from './score.js'
 
@@ -5643,6 +5643,28 @@ describe('evaluateMessage — reasons people confirm act without a vote (2026-10
     expect(v.meta['voteSkipped']).toBe('job_scam')
     expect(v.meta['cappedSoleWitness']).toBeUndefined()
     expect(v.meta['cappedFrom']).toBeUndefined()
+  })
+
+  // Production 2026-12-24: small talk under a photo, called a job scam at 0.9
+  // on a newcomer's first message, muted with nobody asked.
+  it.each([false, true])('an unsure job_scam removes nobody: the message goes and the chat is asked (cached: %s)', async (cached) => {
+    const v = await evaluateMessage(makeInput({ msg: plain, user: newcomer }), {
+      llm: { classify: async () => ({ pSpam: VOTE_SKIP_MIN_PSPAM - 0.01, reasonCode: 'job_scam', evidence: null, cached }) }
+    })
+    expect(v.action).toBe('delete')
+    expect(v.needsVote).toBe(true)
+    expect(v.reasonCode).toBe('job_scam')
+    expect(v.meta['cappedSoleWitness']).toBe(true)
+    expect(v.meta['voteSkipped']).toBeUndefined()
+  })
+
+  it('a job_scam exactly at the line still acts alone', async () => {
+    const v = await evaluateMessage(makeInput({ msg: plain, user: newcomer }), {
+      llm: { classify: async () => ({ pSpam: VOTE_SKIP_MIN_PSPAM, reasonCode: 'job_scam', evidence: null, cached: false }) }
+    })
+    expect(removesSender(v.action)).toBe(true)
+    expect(v.needsVote).toBe(false)
+    expect(v.meta['voteSkipped']).toBe('job_scam')
   })
 
   it.each(['other_spam', 'adult_promo', 'channel_promo', 'flirt_bait', 'flood'])(
