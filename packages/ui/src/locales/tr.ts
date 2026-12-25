@@ -239,6 +239,7 @@ export const tr: Locale = {
     low_information_profile_unreachable: 'profil şüpheli, ama doğrulama gönderilemedi — şimdilik yalnızca izleniyor',
     reported_unreachable: 'hesap şikâyet edildi ve doğrulama gönderilemedi — bir saatliğine kısıtlandı',
     profile_farm_unreachable: 'reklam doğrudan profil fotoğrafında, doğrulama da gönderilemedi — bir saatliğine kısıtlandı',
+    repeated_line: 'yeni gelen biri aynı cümleyi tekrar tekrar yazıyor',
     content_unconfirmed: 'profil şüpheli, ama metnin kendisi spam olarak doğrulanmadı',
     admin_report: 'yönetici şikâyeti: spam',
     trusted_report: 'güvenilir üye şikâyeti: spam',

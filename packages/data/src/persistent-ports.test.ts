@@ -4,19 +4,22 @@ import {
   PersistentVelocityPort, PersistentSessionPort,
   type VelocityBackend, type SessionBackend, type SessionEntry
 } from './persistent-ports.js'
+import { MemoryVelocityPort } from './velocity-port.js'
 
 /** In-memory doubles for the Mongo-backed backends (real aggregation logic). */
 class FakeVelocityBackend implements VelocityBackend {
-  private byHash = new Map<string, { msgs: Set<string>; chats: Set<number>; users: Set<number> }>()
+  private byHash = new Map<string, { msgs: Set<string>; chats: Set<number>; users: Set<number>; posts: Set<string> }>()
   fail = false
   // Counts DISTINCT messages, like the store. A fake that increments blindly is
   // a fake of the defect, and this one has now been that twice.
-  async bumpVelocity(hash: string, chatId: number, userId: number, messageId: number): Promise<{ count: number; chatCount: number; userCount: number }> {
+  async bumpVelocity(hash: string, chatId: number, userId: number, messageId: number, wording: string): Promise<{ count: number; chatCount: number; userCount: number; senderCopies: number }> {
     if (this.fail) throw new Error('mongo down')
-    const e = this.byHash.get(hash) ?? { msgs: new Set<string>(), chats: new Set<number>(), users: new Set<number>() }
+    const e = this.byHash.get(hash) ?? { msgs: new Set<string>(), chats: new Set<number>(), users: new Set<number>(), posts: new Set<string>() }
     e.msgs.add(`${chatId}:${messageId}`); e.chats.add(chatId); e.users.add(userId)
+    const own = `${chatId}:${userId}:${wording}:`
+    e.posts.add(`${own}${messageId}`)
     this.byHash.set(hash, e)
-    return { count: e.msgs.size, chatCount: e.chats.size, userCount: e.users.size }
+    return { count: e.msgs.size, chatCount: e.chats.size, userCount: e.users.size, senderCopies: [...e.posts].filter((p) => p.startsWith(own)).length }
   }
 }
 
@@ -56,13 +59,33 @@ describe('PersistentVelocityPort', () => {
   it('reports the spread it holds, exceeded or not, and whether the template names anything', async () => {
     const port = new PersistentVelocityPort(new FakeVelocityBackend())
     const first = await port.check(makeInput('thanks, got paid!', 1, 10))
-    expect(first).toEqual({ exceeded: false, chats: 1, accounts: 1, templateSpecific: true })
+    expect(first).toEqual({ exceeded: false, chats: 1, accounts: 1, senderCopies: 1, templateSpecific: true })
     const second = await port.check(makeInput('thanks, got paid!', 2, 11))
     expect(second).toMatchObject({ exceeded: false, chats: 2, accounts: 2 })
     // One number is any number: the key exists, the template says nothing.
     expect((await port.check(makeInput('12345', 1, 10)))?.templateSpecific).toBe(false)
     // The exact-text key is not a template at all.
     expect((await port.check(makeInput('ok', 1, 10), { countExactWhenTemplateUnusable: true }))?.templateSpecific).toBe(false)
+  })
+
+  it.each([
+    ['persistent', () => new PersistentVelocityPort(new FakeVelocityBackend())],
+    ['memory', () => new MemoryVelocityPort()]
+  ])('%s: counts a sender\'s own copies apart from everybody else\'s', async (_name, make) => {
+    const port = make()
+    const copies = async (text: string, chat: number, user: number, id?: number) =>
+      (await port.check(makeInput(text, chat, user, id)))?.senderCopies
+    expect(await copies('send me money', 1, 10, 501)).toBe(1)
+    expect(await copies('Send  me MONEY', 1, 10, 502)).toBe(2)
+    // The same message again (an edit, a replay) is not a copy.
+    expect(await copies('send me money', 1, 10, 502)).toBe(2)
+    // Another account and another chat each start their own count.
+    expect(await copies('send me money', 1, 11, 503)).toBe(1)
+    expect(await copies('send me money', 2, 10, 504)).toBe(1)
+    expect(await copies('send me money', 1, 10, 505)).toBe(3)
+    // One template, different numbers: not the same words.
+    expect(await copies('my new bid 500', 1, 10, 506)).toBe(1)
+    expect(await copies('my new bid 600', 1, 10, 507)).toBe(1)
   })
 
   it('flags repetition in a single chat past the count threshold', async () => {

@@ -243,6 +243,7 @@ export const en: Locale = {
     low_information_profile_unreachable: 'suspicious profile, but the check could not be sent — only watching for now',
     reported_unreachable: 'the account was reported and the check could not be sent — restricted for an hour',
     profile_farm_unreachable: 'the profile photo itself is an advert and the check could not be sent — restricted for an hour',
+    repeated_line: 'a newcomer keeps posting the same line',
     content_unconfirmed: 'suspicious profile, but the text itself was not confirmed as spam',
     admin_report: 'an admin reported this as spam',
     trusted_report: 'a trusted member reported this as spam',

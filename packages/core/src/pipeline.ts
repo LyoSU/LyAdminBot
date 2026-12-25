@@ -206,6 +206,27 @@ const SESSION_EVAL_MIN_MESSAGES = 5
  */
 export const SHORT_WAVE_MIN_CHATS = 3
 export const SHORT_WAVE_MIN_ACCOUNTS = 2
+/**
+ * Copies of one short line from one newcomer in one chat, inside the velocity
+ * window, that make the repetition itself the finding.
+ *
+ * Measured 2026-12-25 over 14 days of messages too short to judge: three
+ * newcomers reached four copies in six hours, all three offering strangers
+ * money. At three copies four more joined them, all harmless (two commands, a
+ * thank-you, a place name). A small sample, which is why the chat is asked.
+ */
+export const REPEATED_LINE_MIN_COPIES = 4
+const REPEATED_LINE_MIN_WORDS = 2
+
+/**
+ * Whether a short text is a line somebody says, as opposed to a button they
+ * press. Game bots are played by sending one word, or a command, over and over.
+ */
+const isSpokenLine = (text: string): boolean => {
+  const line = text.trim()
+  if (/^[/!.]/.test(line)) return false
+  return line.split(/\s+/).filter((word) => !word.startsWith('@') && /\p{L}/u.test(word)).length >= REPEATED_LINE_MIN_WORDS
+}
 /** Below this the model's word on a bare sum of money only asks the chat. */
 export const NAMED_SUM_HOLD_BELOW = 0.9
 /**
@@ -2397,6 +2418,37 @@ const evaluateCapped = async (
       evidence: repetition?.evidence ?? 'the same message repeated by this account'
     })
     if (repetition?.evidence) observed.repetition = repetition.evidence
+  }
+
+  /**
+   * One newcomer posting one line, over and over, to nobody.
+   *
+   * 2026-12-25: two accounts posted the same two words 25 times in 84 minutes,
+   * a copy every seven or so. Each copy was too short to judge, the repeat was
+   * counted but heeded only for a profile that spoke or a text in three chats,
+   * and the classifier, shown five copies at a time, said `flood` at 0.90 once
+   * and `legit_conversation` at 0.14 half an hour later.
+   *
+   * So the count decides here, not the reading. It is not `capWindowFlood`'s
+   * case: that holds the MODEL's word about several different short messages,
+   * reversed at 27 %; this is the same words, counted. The default mute (a day,
+   * longer than the window, so it does not lapse into a fifth copy) and always
+   * a question where the chat takes votes. Earlier copies go with the sender.
+   *
+   * An answer to somebody is left out: thanking four people is four thanks.
+   */
+  const answersSomebody = input.message.replyTo !== null && input.message.replyTo.isSelf !== true
+  const senderCopies = repetition?.senderCopies ?? 0
+  if (senderIsNew && senderCopies >= REPEATED_LINE_MIN_COPIES && !answersSomebody &&
+      !isTrusted(input) && !hasSenderStanding(signals) && isSpokenLine(text)) {
+    const evidence = `${senderCopies} copies of one line in this chat from this account within window`
+    if (!repeatsItself) signals.push({ name: 'velocity_repeats', evidence })
+    meta['senderCopies'] = senderCopies
+    return finalize(
+      { pSpam: 0.9, decidedBy: 'score', ruleId: null, reasonCode: 'repeated_line', reasonEvidence: evidence },
+      signals,
+      { action: 'mute', needsVote: input.policy.votingEnabled, banDurationSeconds: null }
+    )
   }
 
   /**

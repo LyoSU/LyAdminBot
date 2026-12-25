@@ -7,7 +7,7 @@ import type {
 import type { BurstEntry, BurstPort, ModerationResult, PipelinePorts, SessionPort } from './ports.js'
 import {
   capLoneKick, evaluateMessage, escalatePersistentAsk, LLM_GREY_LOW, LLM_SOLE_WITNESS_SCORE, otherSpamObserveShadow, softVoiceHoldShadow, PROFILE_HOLD_SECONDS,
-  SHORT_WAVE_MIN_ACCOUNTS, SHORT_WAVE_MIN_CHATS
+  REPEATED_LINE_MIN_COPIES, SHORT_WAVE_MIN_ACCOUNTS, SHORT_WAVE_MIN_CHATS
 } from './pipeline.js'
 import {
   ARRIVAL_EVIDENCE_SIGNALS, CHAT_RULED_REASON_CODES, HARD_VOICE_SIGNALS, LONE_KICK_HOLD_BELOW, LONE_WORD_HOLD_BELOW, PERSISTENT_ASK_MIN_PRIOR, SOFT_VOICE_HOLD_BELOW, OBSERVED_REPETITION_SIGNALS, OUTSIDE_EVIDENCE_SIGNALS, SELF_PRESENTATION_SIGNALS, isEnforcementAction, removesSender, PRESET_THRESHOLDS, TIMED_BAN_SECONDS, VOTE_SKIP_REASON_CODES,
@@ -3755,6 +3755,53 @@ describe('evaluateMessage — content-confirmation cap (2026-07-30 FP)', () => {
           if (!expected) expect(v.reasonCode).toBe('low_information')
         }
       ), { numRuns: 60 })
+    })
+  })
+
+  describe('one newcomer posting one short line over and over', () => {
+    const judge = (
+      senderCopies: number | undefined, over: Parameters<typeof makeInput>[0] = {},
+      window: Record<string, unknown> = {}
+    ) => evaluateMessage(makeInput({
+      user: newcomer, ...over, msg: { text: 'send me money', ...over.msg },
+      policy: { votingEnabled: true, ...over.policy }
+    }), {
+      velocity: { check: async () => ({ exceeded: true, singleAuthor: false, chats: 1, accounts: 2, ...(senderCopies === undefined ? {} : { senderCopies }), ...window }) }
+    })
+
+    it('mutes at the bar and asks the chat', async () => {
+      const v = await judge(REPEATED_LINE_MIN_COPIES)
+      expect(v).toMatchObject({ action: 'mute', needsVote: true, reasonCode: 'repeated_line', banDurationSeconds: null })
+      expect(v.signals.map((s) => s.name)).toContain('velocity_repeats')
+      expect(v.meta['senderCopies']).toBe(REPEATED_LINE_MIN_COPIES)
+    })
+
+    it('adds no question in a chat that takes no votes', async () => {
+      expect(await judge(REPEATED_LINE_MIN_COPIES, { policy: { votingEnabled: false } }))
+        .toMatchObject({ action: 'mute', needsVote: false })
+    })
+
+    it.each([undefined, 1, REPEATED_LINE_MIN_COPIES - 1])('leaves %s copies alone', async (n) => {
+      expect((await judge(n)).reasonCode).toBe('low_information')
+    })
+
+    // The crowd's count is not the sender's: a line going round a chat.
+    it('does not read other accounts\' copies as this one\'s', async () => {
+      expect((await judge(1, {}, { chats: 2, accounts: 30 })).reasonCode).toBe('low_information')
+    })
+
+    it.each(['/start@somebot', '/play now', '!roll dice', 'farm', 'farm 500', '@friend hello', '+ +'])(
+      'does not take %s for a spoken line', async (text) => {
+        expect((await judge(9, { msg: { text } })).reasonCode).not.toBe('repeated_line')
+      })
+
+    it('leaves answers, trusted members and people the chat knows alone', async () => {
+      const reply = { messageId: 5, userId: 77, isSelf: false } as never
+      expect((await judge(9, { msg: { replyTo: reply } })).reasonCode).not.toBe('repeated_line')
+      expect((await judge(9, { policy: { trustedUserIds: [makeInput({ user: newcomer }).user.id] } })).reasonCode)
+        .not.toBe('repeated_line')
+      expect((await judge(9, { user: { ...newcomer, messagesInChat: 40, messagesGlobal: 40 } })).reasonCode)
+        .not.toBe('repeated_line')
     })
   })
 

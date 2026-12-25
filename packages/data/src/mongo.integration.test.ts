@@ -122,3 +122,33 @@ describe.skipIf(!uri)('recordIdentity against a live server', () => {
     expect(names.has(990_000_002)).toBe(false)
   })
 })
+
+/** The set of posts is filtered by prefix after the write, on a row the TTL may have opened before the field existed. */
+describe.skipIf(!uri)('bumpVelocity against a live server', () => {
+  const store = new MongoStore()
+  const hash = 'test:bump-velocity'
+  const bump = (chat: number, user: number, message: number, wording = 'aa') =>
+    store.bumpVelocity(hash, chat, user, message, wording)
+
+  beforeAll(async () => { await store.connect(uri as string) })
+  beforeEach(async () => { await store.velocityEvents.deleteOne({ _id: hash } as never) })
+  afterAll(async () => {
+    await store.velocityEvents.deleteOne({ _id: hash } as never)
+    await store.close()
+  })
+
+  it('counts a sender\'s own copies apart from the crowd, and a replay once', async () => {
+    expect(await bump(-1, 10, 1)).toEqual({ count: 1, chatCount: 1, userCount: 1, senderCopies: 1 })
+    await bump(-1, 11, 2)
+    expect(await bump(-1, 10, 3)).toEqual({ count: 3, chatCount: 1, userCount: 2, senderCopies: 2 })
+    expect(await bump(-1, 10, 3)).toMatchObject({ count: 3, senderCopies: 2 })
+    expect(await bump(-1, 10, 4, 'bb')).toMatchObject({ count: 4, senderCopies: 1 })
+    // A prefix of another id is not that id.
+    expect(await bump(-1, 1, 5)).toMatchObject({ senderCopies: 1 })
+  })
+
+  it('starts from now on a window opened before posts were kept', async () => {
+    await store.velocityEvents.insertOne({ _id: hash, chats: [-1], users: [10], msgs: ['-1:1', '-1:2'], firstSeenAt: new Date() } as never)
+    expect(await bump(-1, 10, 3)).toEqual({ count: 3, chatCount: 1, userCount: 1, senderCopies: 1 })
+  })
+})

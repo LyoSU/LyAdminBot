@@ -6,13 +6,15 @@
 import type {
   EvaluationInput, VelocityCheckOptions, VelocityPort, VelocityResult
 } from '@lyadmin/core'
-import { VELOCITY_WINDOW_MS, velocityKey, velocityTemplateSpecific } from './persistent-ports.js'
+import { VELOCITY_WINDOW_MS, velocityKey, velocityTemplateSpecific, velocityWording } from './persistent-ports.js'
 
 interface WindowEntry {
   chatIds: Set<number>
   userIds: Set<number>
   /** `chatId:messageId` — distinct messages, not passes over them. */
   messageIds: Set<string>
+  /** `chatId:userId:wording:messageId` — whose copy it was. */
+  posts: Set<string>
   firstSeenMs: number
 }
 
@@ -60,7 +62,7 @@ export class MemoryVelocityPort implements VelocityPort {
       entry = undefined
     }
     if (!entry) {
-      entry = { chatIds: new Set(), userIds: new Set(), messageIds: new Set(), firstSeenMs: nowMs }
+      entry = { chatIds: new Set(), userIds: new Set(), messageIds: new Set(), posts: new Set(), firstSeenMs: nowMs }
       this.entries.set(key, entry)
       this.evictIfNeeded()
     }
@@ -78,6 +80,8 @@ export class MemoryVelocityPort implements VelocityPort {
     entry.chatIds.add(input.message.chatId)
     entry.userIds.add(input.user.id)
     entry.messageIds.add(`${input.message.chatId}:${input.message.messageId}`)
+    const own = `${input.message.chatId}:${input.user.id}:${velocityWording(text)}:`
+    entry.posts.add(`${own}${input.message.messageId}`)
 
     // `userIds` was tracked and then thrown away (2026-07-30 review). It is the
     // difference between the two things this window sees: ONE account repeating
@@ -96,6 +100,7 @@ export class MemoryVelocityPort implements VelocityPort {
     const seen = {
       chats: entry.chatIds.size,
       accounts: entry.userIds.size,
+      senderCopies: [...entry.posts].filter((post) => post.startsWith(own)).length,
       templateSpecific: velocityTemplateSpecific(key, text)
     }
     if (!exceeded) return { exceeded: false, ...seen }

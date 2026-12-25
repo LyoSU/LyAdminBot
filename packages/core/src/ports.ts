@@ -35,6 +35,12 @@ export interface VelocityResult {
   chats?: number
   accounts?: number
   /**
+   * Distinct messages of THIS sender in THIS chat carrying the same words, this
+   * one included. Narrower than the window's key on purpose: a template folds
+   * every number into one, so an auction's rising bids would read as copies.
+   */
+  senderCopies?: number
+  /**
    * The window keyed on a template that says something of its own: words, or
    * at least two placeholders. False for a template that is one placeholder
    * (any number, any link) and for the exact-text key. Absent means unknown and

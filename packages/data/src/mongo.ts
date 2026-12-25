@@ -1406,19 +1406,25 @@ export class MongoStore {
    * is read instead — for the rest of its TTL it keeps the old, inflated meaning,
    * which is the milder of the two errors while both are in flight.
    */
-  async bumpVelocity(hash: string, chatId: number, userId: number, messageId: number): Promise<{ count: number; chatCount: number; userCount: number }> {
+  async bumpVelocity(
+    hash: string, chatId: number, userId: number, messageId: number, wording: string
+  ): Promise<{ count: number; chatCount: number; userCount: number; senderCopies: number }> {
+    // Whose copy, where, and in which wording — the three `msgs` cannot tell
+    // apart. A window opened before this field existed counts from now on.
+    const own = `${chatId}:${userId}:${wording}:`
     const doc = await this.velocityEvents.findOneAndUpdate(
       { _id: hash } as never,
       {
-        $addToSet: { chats: chatId, users: userId, msgs: `${chatId}:${messageId}` },
+        $addToSet: { chats: chatId, users: userId, msgs: `${chatId}:${messageId}`, posts: `${own}${messageId}` },
         $setOnInsert: { firstSeenAt: new Date() }
       } as never,
       { upsert: true, returnDocument: 'after' }
-    ) as { count?: number; chats?: number[]; users?: number[]; msgs?: string[] } | null
+    ) as { count?: number; chats?: number[]; users?: number[]; msgs?: string[]; posts?: string[] } | null
     return {
       count: doc?.msgs?.length ?? doc?.count ?? 1,
       chatCount: doc?.chats?.length ?? 1,
-      userCount: doc?.users?.length ?? 1
+      userCount: doc?.users?.length ?? 1,
+      senderCopies: doc?.posts?.filter((post) => post.startsWith(own)).length ?? 1
     }
   }
 

@@ -58,8 +58,8 @@ export interface VelocityBackend {
    * window now holds. Counting the same message again — an edit, a replay —
    * must not move the count; see `MongoStore.bumpVelocity`.
    */
-  bumpVelocity(hash: string, chatId: number, userId: number, messageId: number):
-    Promise<{ count: number; chatCount: number; userCount: number }>
+  bumpVelocity(hash: string, chatId: number, userId: number, messageId: number, wording: string):
+    Promise<{ count: number; chatCount: number; userCount: number; senderCopies: number }>
 }
 
 /** One buffered message: the text, and which message it was. */
@@ -136,6 +136,14 @@ export const velocityKey = (text: string, options: VelocityCheckOptions = {}): s
   return exactKey(text)
 }
 
+/**
+ * Which wording of a template a message carries: letters and digits only, lower
+ * case. Apart from the key because the key folds numbers together, and a
+ * person's own copies are only copies when the numbers match too.
+ */
+export const velocityWording = (text: string): string =>
+  sha256(text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')).slice(0, 8)
+
 const exactKey = (text: string): string | null => {
   const exact = text.trim()
   // An empty message is the one thing exact matching must still refuse: it is
@@ -172,8 +180,8 @@ export class PersistentVelocityPort implements VelocityPort {
        * attempt to skip the bump for edits fixed the false positive and opened
        * the mirror hole; see `MongoStore.bumpVelocity`.
        */
-      const { count, chatCount, userCount } = await this.backend.bumpVelocity(
-        key, input.message.chatId, input.user.id, input.message.messageId)
+      const { count, chatCount, userCount, senderCopies } = await this.backend.bumpVelocity(
+        key, input.message.chatId, input.user.id, input.message.messageId, velocityWording(text))
       // Computed since the counter existed and thrown away until 2026-08-01,
       // which left `singleAuthor` permanently absent — read conservatively as a
       // wave, so the one-account branch of the verdict had never once run.
@@ -187,7 +195,7 @@ export class PersistentVelocityPort implements VelocityPort {
         ? Math.min(this.opts.soloThreshold, this.opts.countThreshold)
         : this.opts.countThreshold
       const repeats = count >= bar
-      const seen = { chats: chatCount, accounts: userCount, templateSpecific: velocityTemplateSpecific(key, text) }
+      const seen = { chats: chatCount, accounts: userCount, senderCopies, templateSpecific: velocityTemplateSpecific(key, text) }
       if (!spread && !repeats) return { exceeded: false, ...seen }
       return {
         exceeded: true,
