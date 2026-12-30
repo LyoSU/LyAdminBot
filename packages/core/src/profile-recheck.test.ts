@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   createProfileRecheckQueue,
   profileRecheckOutcome,
+  recheckActs,
   wantsProfileRecheck
 } from './profile-recheck.js'
 
@@ -34,6 +35,24 @@ describe('profileRecheckOutcome', () => {
       { name: 'avatar_recently_set', evidence: '' },
       { name: 'avatar_shared_with_accounts', evidence: '' }
     ])).toBe('dressed_farm')
+  })
+})
+
+describe('recheckActs', () => {
+  const recent = { name: 'avatar_recently_set' as const, evidence: '' }
+  const shared = { name: 'avatar_shared_with_accounts' as const, evidence: '' }
+
+  it('acts on a recent picture that several other accounts wear', () => {
+    expect(recheckActs(true, [recent, shared])).toBe(true)
+  })
+
+  it('only records everything weaker', () => {
+    expect(recheckActs(false, [recent, shared])).toBe(false)
+    expect(recheckActs(true, [shared])).toBe(false)
+    expect(recheckActs(true, [recent])).toBe(false)
+    expect(recheckActs(true, [recent, { name: 'avatar_shared_with_account', evidence: '' }])).toBe(false)
+    expect(recheckActs(true, [recent, { name: 'suggestive_profile_media', evidence: '' }])).toBe(false)
+    expect(recheckActs(true, [recent, { name: 'nsfw_avatar', evidence: '' }])).toBe(false)
   })
 })
 

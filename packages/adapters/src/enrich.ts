@@ -272,6 +272,17 @@ export const fetchUserProfile = async (
   return result
 }
 
+/**
+ * How long a picture download may go without a byte before it is given up.
+ *
+ * mtcute retries a file request without limit, and Telegram can answer the
+ * same file with `-503 Timeout` for days: a message sent 2026-12-25 was judged
+ * 73 hours later, once its picture arrived, and a restart in between would
+ * have dropped it unjudged. Each such answer takes about five seconds, so ten
+ * leaves room for one retry. Giving up is the ordinary "no picture" answer.
+ */
+export const DOWNLOAD_STALL_MS = 10_000
+
 /** Download the message photo as base64 for LLM vision (never a file URL —
  * v1 leaked the bot token through getFileLink URLs sent to LLM providers). */
 export const downloadPhotoBase64 = async (
@@ -280,7 +291,7 @@ export const downloadPhotoBase64 = async (
   maxBytes = 2 * 1024 * 1024
 ): Promise<string | null> => {
   try {
-    const buffer = await tg.downloadAsBuffer(media)
+    const buffer = await tg.downloadAsBuffer(media, { stallTimeout: DOWNLOAD_STALL_MS })
     if (buffer.byteLength > maxBytes) return null
     return Buffer.from(buffer).toString('base64')
   } catch {
@@ -385,7 +396,7 @@ export const downloadMessageImage = async (
     const location = pick.kind === 'file'
       ? (media as Parameters<TelegramClient['downloadAsBuffer']>[0])
       : (thumb as unknown as Parameters<TelegramClient['downloadAsBuffer']>[0])
-    const buffer = await tg.downloadAsBuffer(location)
+    const buffer = await tg.downloadAsBuffer(location, { stallTimeout: DOWNLOAD_STALL_MS })
     if (buffer.byteLength === 0 || buffer.byteLength > maxBytes) return null
     const source = thumb ? `${shape.type}:thumb:${thumb.width}x${thumb.height}` : `${shape.type}:file`
     return { base64: Buffer.from(buffer).toString('base64'), source }
@@ -401,7 +412,7 @@ export const rawPhotoToBase64 = async (
   maxBytes: number
 ): Promise<string | null> => {
   try {
-    const buffer = await tg.downloadAsBuffer(new Photo(raw))
+    const buffer = await tg.downloadAsBuffer(new Photo(raw), { stallTimeout: DOWNLOAD_STALL_MS })
     if (buffer.byteLength > maxBytes) return null
     return Buffer.from(buffer).toString('base64')
   } catch {

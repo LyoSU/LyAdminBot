@@ -13,9 +13,14 @@
  * stored: 2848 newcomers wrote with no picture in that fortnight, 64 were seen
  * again with one, and 2784 were simply never looked at twice. 12 of the 64 had
  * taken the farm's shape, 11 of them visible only because somebody reported
- * them. So this measures and does nothing else — a second look whose whole
- * output is a row. Whether it is worth a hold and a timer that survives a
- * restart is what a week of those rows is for.
+ * them. So until 2026-12-30 this measured and did nothing else.
+ *
+ * 14 days to that date: 84 accounts came back farm-shaped with a picture that
+ * sits on several others. None was a regular and none was ever cleared; people
+ * had removed 15, other stages 19, and 50 comments simply stayed. The same
+ * picture seen while the message is judged was acted on for 209 of 211. So that
+ * shape now gets what the message path gives it (`recheckActs`); every other
+ * outcome is still only a row.
  */
 import { isFarmShapedProfile } from './pipeline.js'
 import type { Signal, VerdictAction } from './types.js'
@@ -48,14 +53,24 @@ export const profileRecheckOutcome = (
   !hasAvatar ? 'still_bare' : isFarmShapedProfile(signals) ? 'dressed_farm' : 'dressed'
 
 /**
+ * Whether the second look may act: the farm's shape, and the picture on several
+ * other accounts. Narrower than `dressed_farm` on purpose — a merely suggestive
+ * picture, or one shared with a single account, is five of the 89 rows and
+ * proves nothing about them.
+ */
+export const recheckActs = (hasAvatar: boolean, signals: readonly Signal[]): boolean =>
+  profileRecheckOutcome(hasAvatar, signals) === 'dressed_farm' &&
+  signals.some((s) => s.name === 'avatar_shared_with_accounts')
+
+/**
  * `attempt` counts from zero; `last` is true when no further look will follow,
  * so the caller can write the "still bare" row once instead of once per look.
  */
 export type ProfileRecheckLook = (attempt: number, last: boolean) => Promise<'again' | 'done'>
 
 /**
- * In memory on purpose. A deploy drops what is pending, which costs a
- * measurement some of its denominator and costs moderation nothing.
+ * In memory on purpose. A deploy drops what is pending: those comments keep
+ * what the message path gave them, as all of them did before the look acted.
  */
 export const createProfileRecheckQueue = (options: {
   delaysMs: readonly number[]

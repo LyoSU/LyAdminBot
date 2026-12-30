@@ -24,7 +24,7 @@ import {
   accountScreenAllowed, accountScreenRemoves, accountScreenUnasked, hardVerdictSourceOf, PRESET_THRESHOLDS,
   captchaBlockers, TIMED_BAN_SECONDS, VOTE_WINDOW_SECONDS, LLM_CLEARANCE_TTL_MS, expiryOutcome,
   CHAT_RULING_WINDOW_DAYS, PERSISTENT_ASK_WINDOW_MS,
-  createProfileRecheckQueue, profileRecheckOutcome, wantsProfileRecheck,
+  createProfileRecheckQueue, profileRecheckOutcome, recheckActs, wantsProfileRecheck,
   PROFILE_RECHECK_DELAYS_MS, PROFILE_RECHECK_MAX_PENDING, metronomeShape, trailingMetronome, joinRequestVerdict,
   type AccountAction, type CaptchaBlocker,
   type BotStats, type ChannelPreview, type ChatStats, type EditBaseline, type EvaluationInput, type ForwardOrigin,
@@ -5214,16 +5214,15 @@ const avatarFindings = async (
 }
 
 /**
- * A second look at a newcomer who wrote with a bare profile — SHADOW: it
- * writes a row and touches nothing. See `profile-recheck.ts` for why the row
- * is the whole point.
+ * A second look at a newcomer who wrote with a bare profile. It writes a row,
+ * and acts only on the shape `recheckActs` names — see `profile-recheck.ts`.
  *
  * Priced to be ignorable. The look is one `users.getUsers`; the profile and
  * the picture are fetched only for an account that has put one on since, which
  * the fortnight to 2026-09-17 puts at a handful a day against ~200 looks. The
- * profile cache is deliberately left alone: refreshing it would change what
- * the pipeline reads on the account's next message, and then this would be
- * measuring its own effect.
+ * profile cache is left alone unless the look acts: refreshing it would change
+ * what the pipeline reads on the account's next message, and then the rows
+ * would be measuring their own effect.
  *
  * Rows go under `join_screen` with their own reason code, so the report
  * screen's rows and these never have to be told apart by guessing. A bare
@@ -5253,7 +5252,7 @@ const scheduleProfileRecheck = (chat: Chat, target: User, messageId: number): vo
           decidedBy: 'join_screen', ruleId: null, signals,
           reasonCode: 'profile_recheck', reasonEvidence: null,
           meta: {
-            screen: outcome, shadow: true, attempt, subjectMessageId: messageId,
+            screen: outcome, attempt, subjectMessageId: messageId,
             lagMin: Math.round((startedAt - firstSeenAt) / 60000),
             saw: Object.entries(saw).map(([k, v]) => `${k}=${v}`).join(' ')
           }
@@ -5290,11 +5289,82 @@ const scheduleProfileRecheck = (chat: Chat, target: User, messageId: number): vo
     const outcome = profileRecheckOutcome(true, signals)
     log.info('profile_recheck', {
       chatId: chat.id, chat: chat.title ?? undefined, userId: target.id,
-      outcome, attempt, lagMin: Math.round((startedAt - firstSeenAt) / 60000), shadow: true
+      outcome, attempt, lagMin: Math.round((startedAt - firstSeenAt) / 60000)
     })
+    if (recheckActs(true, signals)) {
+      // The message path reads the profile from a day's cache, and that copy
+      // still says "no picture": the next comment would be read bare again.
+      profileCache.delete(target.id)
+      saw['act'] = await actOnDressedFarm({
+        chat, target, messageId, signals, saw, startedAt, seenAtMs: firstSeenAt,
+        messagesGlobal: history?.messagesGlobal ?? null
+      }).catch(() => 'failed')
+    }
     note(outcome, signals)
     return 'done'
   })
+}
+
+/**
+ * What the message path does with this profile, done late: a member is asked,
+ * and somebody who cannot be asked loses the comment and is held for an hour.
+ *
+ * Half an hour or more has passed since the message, so every fact that decides
+ * it is read now. A failed membership read acts on nobody: unlike a verdict on a
+ * message, there is no hurry here that would justify guessing.
+ */
+const actOnDressedFarm = async (p: {
+  chat: Chat
+  target: User
+  messageId: number
+  signals: Signal[]
+  saw: Record<string, string | number>
+  startedAt: number
+  seenAtMs: number
+  messagesGlobal: number | null
+}): Promise<string> => {
+  const { chat, target, messageId, signals, saw } = p
+  const groupDoc = await store.getGroupDoc(chat.id).catch(() => null)
+  if (groupDoc === null) return 'no_chat_settings'
+  const policy = groupDocToChatPolicy(groupDoc as never)
+  if (!policy.enabled) return 'antispam_off'
+  if (policy.trustedUserIds.includes(target.id)) return 'trusted'
+  if ((p.messagesGlobal ?? 0) >= ESTABLISHED_MIN_MESSAGES) return 'established'
+  if (await isChatAdmin(chat.id, target.id)) return 'admin'
+  if (captchas.peek(chat.id, target.id) !== null) return 'already_asked'
+
+  const standing = await gateway.tg.getChatMember({ chatId: chat.id, userId: target.id }).catch(() => undefined)
+  if (standing === undefined) return 'membership_unknown'
+  const status = (standing as { status?: unknown } | null)?.status
+  // Somebody has already answered about this account, and a second notice — or
+  // an undo that lifts their sentence — is not ours to add.
+  if (status === 'banned' || status === 'restricted') return `already_${status}`
+
+  const shared = signals.find((s) => s.name === 'avatar_shared_with_accounts')
+  const evidence = shared?.evidence ?? null
+  let blockers: CaptchaBlocker[] = ['sender_not_participant']
+  if (!memberGone(standing)) {
+    // A cached "not a member" is from the time of the message.
+    memberFacts.invalidate(chat.id, target.id)
+    const gated = await gateAccount({
+      chat, user: target, history: { messagesGlobal: p.messagesGlobal },
+      reason: 'profile_recheck', evidence,
+      replyToMessageId: messageId, seenAtMs: p.seenAtMs
+    })
+    if (gated.outcome !== 'blocked') return `gate_${gated.outcome}`
+    blockers = gated.blockers
+    // They may have left between the two reads; any other blocker is the chat's.
+    if (accountScreenUnasked(blockers) !== 'hold') return `gate_blocked:${blockers.join(',')}`
+  }
+  return await holdUnasked({
+    chat, target, signals, evidence, evidenceSignal: shared?.name ?? null, saw, blockers,
+    reason: 'profile_recheck', reasonCode: 'profile_recheck',
+    subjectMessageId: messageId, cardMessageId: messageId,
+    // Read before the hold's own row becomes the newest one for this message:
+    // a later "not spam" is recorded with the text of the newest row.
+    textPreview: await store.getDecisionText(chat.id, messageId).catch(() => null) ?? '',
+    groupDoc, startedAt: p.startedAt
+  }) ? 'held' : 'hold_failed'
 }
 
 /**
@@ -6203,6 +6273,112 @@ const answerCohortCard = async (
 }
 
 /**
+ * The hold a question was going to be asked inside, kept without it.
+ *
+ * See `accountScreenUnasked` for the population and the numbers. One hour,
+ * not the ballot's six: this member has no button — that is the entire
+ * situation — and `CAPTCHA_IGNORED_MUTE_SECONDS` already states the rule that
+ * a restriction nobody can lift may not outlast an hour.
+ *
+ * The notice replies to the subject message while it is still there; it is
+ * usually gone by then, so the send falls back to no reply rather than losing
+ * the notice. It carries the same one-tap "not spam" as every other action, and
+ * `rememberVerdict` plus the stored row are what let a ham ballot or an admin
+ * undo it through the ordinary path.
+ *
+ * True when the hold went on.
+ */
+const holdUnasked = async (p: {
+  chat: Chat
+  target: User
+  signals: Signal[]
+  evidence: string | null
+  evidenceSignal: string | null
+  saw: Record<string, string | number>
+  blockers: CaptchaBlocker[]
+  /** What brought us here, for the log. */
+  reason: string
+  /** What the card says about it. */
+  reasonCode: string
+  /** A message the TARGET wrote — it goes with the hold. */
+  subjectMessageId: number | null
+  /** The message the card and the undo are keyed by; 0 for none. */
+  cardMessageId: number
+  textPreview: string
+  groupDoc: unknown
+  startedAt: number
+  onFailed?: () => void
+}): Promise<boolean> => {
+  const { chat, target, signals, evidence, evidenceSignal, saw, blockers, cardMessageId } = p
+  // The message goes first, and regardless of whether the hold then takes:
+  // they are separate rights. A hold is shown and recorded as a mute, and this
+  // is what a mute does; the first hold ever applied (2026-09-02) left the
+  // message up for the hour because this line was missing. See
+  // `accountScreenRemoves`.
+  const removeId = accountScreenRemoves('hold', p.subjectMessageId)
+  const removed = removeId === null
+    ? null
+    : await gateway.tg.deleteMessagesById(chat.id, [removeId])
+      .then(() => true).catch(() => false)
+  if (removed !== null) saw['deleted'] = removed ? 'yes' : 'failed'
+
+  // Named, for the reason `vote_enforce_incomplete` above states at length: a
+  // hold that did not go on is the one outcome of this branch nobody can act on
+  // without knowing what refused.
+  let holdError: string | null = null
+  const held = await moderationActions
+    .mute(chat.id, target.id, CAPTCHA_IGNORED_MUTE_SECONDS)
+    .then(() => true).catch((err: unknown) => { holdError = telegramErrorName(err); return false })
+  if (held) await dropGate(chat.id, target.id, 'account_screen_hold')
+  log.info('account_screen_hold', {
+    chatId: chat.id, chat: chat.title ?? undefined, userId: target.id,
+    reason: p.reason, blockers: blockers.join(','), applied: held,
+    ...(removed !== null ? { deleted: removed, messageId: removeId } : {}),
+    ...(holdError === null ? {} : { error: holdError as string })
+  })
+  if (!held) {
+    if (holdError !== null) saw['holdError'] = holdError
+    p.onFailed?.()
+    return false
+  }
+
+  const verdict: Verdict = {
+    pSpam: 0, action: 'mute', needsVote: false,
+    banDurationSeconds: CAPTCHA_IGNORED_MUTE_SECONDS,
+    decidedBy: 'join_screen', ruleId: null, signals,
+    reasonCode: p.reasonCode, reasonEvidence: evidence,
+    meta: {
+      screen: 'hold', blockedBy: blockers.join(','),
+      saw: Object.entries(saw).map(([k, v]) => `${k}=${v}`).join(' '),
+      ...(evidenceSignal === null ? {} : { reasonSignal: evidenceSignal })
+    }
+  }
+  rememberVerdict(chat.id, cardMessageId, verdict, target.id)
+  await store.recordDecision({
+    chatId: chat.id, userId: target.id, messageId: cardMessageId,
+    textPreview: p.textPreview,
+    verdict,
+    execution: {
+      applied: true, deleted: removed, skippedReason: null,
+      failed: [], albumRemoved: 0, retroPurged: 0
+    },
+    latencyMs: Date.now() - p.startedAt
+  }).catch(() => { /* telemetry must never break moderation */ })
+
+  const locale = resolveLocale((p.groupDoc as { settings?: { locale?: string } } | null)?.settings?.locale)
+  const view = compactNotification(locale, verdict, {
+    chatId: chat.id, messageId: cardMessageId, userId: target.id, userLabel: target.displayName
+  }, { botUsername: selfUsername ?? undefined })
+  const sent = await sendWithReplyFallback((replyTo) => tgSendText(chat.id, viewHtml(view.text), {
+    replyMarkup: toKeyboard(view.buttons),
+    disableWebPreview: true,
+    ...(replyTo === undefined ? {} : { replyTo })
+  }), cardMessageId > 0 ? cardMessageId : undefined).catch(() => null)
+  if (sent) scheduleDelete(chat.id, sent.id, NOTIFY_TTL_COMPACT_MS, 'mod_event:account_screen')
+  return true
+}
+
+/**
  * Look at an account, with no message to go on.
  *
  * A report is not evidence — it is a request to LOOK, and looking is the one
@@ -6396,87 +6572,13 @@ const screenAccount = async (params: {
     return 'none'
   }
 
-  /**
-   * The hold the question was going to be asked inside, kept without it.
-   *
-   * See `accountScreenUnasked` for the population and the numbers. One hour,
-   * not the ballot's six: this member has no button — that is the entire
-   * situation — and `CAPTCHA_IGNORED_MUTE_SECONDS` already states the rule that
-   * a restriction nobody can lift may not outlast an hour.
-   *
-   * The notice replies to the reported message on purpose. A whisper could not
-   * reach this person, so the reply is the only notification they will get, and
-   * it puts the explanation in the thread they were already reading rather than
-   * loose in a busy comment section. The room gets the same one-tap "not spam"
-   * it gets for every other action, and `rememberVerdict` plus the stored row
-   * are what let a ham ballot or an admin undo it through the ordinary path.
-   */
-  // The reported message goes first, and regardless of whether the hold then
-  // takes — the ban branch above says why (separate rights). A hold is shown
-  // and recorded as a mute, and this is what a mute does; the first hold ever
-  // applied (2026-09-02) left the message up for the hour because this line
-  // was missing. See `accountScreenRemoves`.
-  const holdRemoveId = accountScreenRemoves('hold', params.subjectMessageId)
-  const holdRemoved = holdRemoveId === null
-    ? null
-    : await gateway.tg.deleteMessagesById(chat.id, [holdRemoveId])
-      .then(() => true).catch(() => false)
-  if (holdRemoved !== null) saw['deleted'] = holdRemoved ? 'yes' : 'failed'
-
-  // Named, for the reason `vote_enforce_incomplete` above states at length: a
-  // hold that did not go on is the one outcome of this branch nobody can act on
-  // without knowing what refused.
-  let holdError: string | null = null
-  const held = await moderationActions
-    .mute(chat.id, target.id, CAPTCHA_IGNORED_MUTE_SECONDS)
-    .then(() => true).catch((err: unknown) => { holdError = telegramErrorName(err); return false })
-  if (held) await dropGate(chat.id, target.id, 'account_screen_hold')
-  log.info('account_screen_hold', {
-    chatId: chat.id, chat: chat.title ?? undefined, userId: target.id,
-    reason: params.reason, blockers: gated.blockers.join(','), applied: held,
-    ...(holdRemoved !== null ? { deleted: holdRemoved, messageId: holdRemoveId } : {}),
-    ...(holdError === null ? {} : { error: holdError as string })
-  })
-  if (!held) {
-    if (holdError !== null) saw['holdError'] = holdError
-    note('hold_failed', signals)
-    return 'none'
-  }
-
-  const holdVerdict: Verdict = {
-    pSpam: 0, action: 'mute', needsVote: false,
-    banDurationSeconds: CAPTCHA_IGNORED_MUTE_SECONDS,
-    decidedBy: 'join_screen', ruleId: null, signals,
-    reasonCode: 'reported_unreachable', reasonEvidence: evidence,
-    meta: {
-      screen: 'hold', blockedBy: gated.blockers.join(','), saw: sawLine(),
-      ...(evidenceSignal === null ? {} : { reasonSignal: evidenceSignal })
-    }
-  }
-  const cardMessageId = params.replyToMessageId ?? 0
-  rememberVerdict(chat.id, cardMessageId, holdVerdict, target.id)
-  await store.recordDecision({
-    chatId: chat.id, userId: target.id, messageId: cardMessageId,
-    textPreview: '',
-    verdict: holdVerdict,
-    execution: {
-      applied: true, deleted: holdRemoved, skippedReason: null,
-      failed: [], albumRemoved: 0, retroPurged: 0
-    },
-    latencyMs: Date.now() - startedAt
-  }).catch(() => { /* telemetry must never break moderation */ })
-
-  const locale = resolveLocale((groupDoc as { settings?: { locale?: string } } | null)?.settings?.locale)
-  const view = compactNotification(locale, holdVerdict, {
-    chatId: chat.id, messageId: cardMessageId, userId: target.id, userLabel: target.displayName
-  }, { botUsername: selfUsername ?? undefined })
-  const sent = await tgSendText(chat.id, viewHtml(view.text), {
-    replyMarkup: toKeyboard(view.buttons),
-    disableWebPreview: true,
-    ...(cardMessageId > 0 ? { replyTo: cardMessageId } : {})
-  }).catch(() => null)
-  if (sent) scheduleDelete(chat.id, sent.id, NOTIFY_TTL_COMPACT_MS, 'mod_event:account_screen')
-  return 'hold'
+  return await holdUnasked({
+    chat, target, signals, evidence, evidenceSignal, saw, blockers: gated.blockers,
+    reason: params.reason, reasonCode: 'reported_unreachable',
+    subjectMessageId: params.subjectMessageId, cardMessageId: params.replyToMessageId ?? 0,
+    textPreview: '', groupDoc, startedAt,
+    onFailed: () => note('hold_failed', signals)
+  }) ? 'hold' : 'none'
 }
 
 /**
@@ -8435,7 +8537,7 @@ const handleMessageHere = async ({ message, isEdit, albumSiblings }: IncomingMes
       : moderationActions
   )
 
-  // Shadow only — see `scheduleProfileRecheck`. `avatars` is null when the
+  // See `scheduleProfileRecheck`. `avatars` is null when the
   // photo list did not answer, and that is not the same as an empty one.
   if (userSender && wantsProfileRecheck({
     isUser: true, newish, avatarCount: profile.avatars?.count ?? null, action: verdict.action
