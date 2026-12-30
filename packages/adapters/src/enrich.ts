@@ -57,10 +57,12 @@ export interface UserProfileEnrichment {
   commonChatsCount: number | null
   /**
    * `userFull.stars_rating.level` (may be negative) and `stargifts_count`.
-   * Telemetry for now; null when the profile does not carry them.
+   * Null when the profile does not carry them.
    */
   starsLevel: number | null
   starGifts: number | null
+  /** Whether the profile shows a TON wallet card, and whether it holds anything. */
+  wallet: 'empty' | 'funded' | null
   /** The newest posts of the profile's channel, counted — see `summarizeChannelPosts`. */
   channelPosts: ChannelPostsFacts | null
   /**
@@ -188,7 +190,7 @@ export const fetchUserProfile = async (
   const result: UserProfileEnrichment = {
     bio: null, businessTexts: [], avatars: null, unofficialClientRisk: null,
     personalChannelId: null, linkedChannel: null, latestAvatar: null,
-    commonChatsCount: null, starsLevel: null, starGifts: null, channelPosts: null
+    commonChatsCount: null, starsLevel: null, starGifts: null, wallet: null, channelPosts: null
   }
 
   let inputUser: tl.RawInputUser | null = null
@@ -213,6 +215,9 @@ export const fetchUserProfile = async (
     result.commonChatsCount = full.fullUser.commonChatsCount ?? null
     result.starsLevel = full.fullUser.starsRating?.level ?? null
     result.starGifts = full.fullUser.stargiftsCount ?? null
+    const card = full.fullUser.walletCard
+    // The address and the sum stop here on purpose — see `AccountTelemetry`.
+    if (card) result.wallet = card.balance.isZero() ? 'empty' : 'funded'
 
     const intro = full.fullUser.businessIntro
     if (intro) {

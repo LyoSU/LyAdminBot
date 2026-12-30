@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { TelegramClient } from '@mtcute/node'
+import { Long, type TelegramClient } from '@mtcute/node'
 import fc from 'fast-check'
 import type { tl } from '@mtcute/node'
 import { CHANNEL_POSTS_LIMIT, fetchUserProfile, summarizeChannelPosts, userHasProfilePhoto } from './enrich.js'
@@ -113,6 +113,20 @@ describe('fetchUserProfile — the channel on the profile', () => {
   const fullUser = (personalChannelId?: number) => ({
     fullUser: { about: null, personalChannelId },
     chats: personalChannelId === undefined ? [] : [{ _: 'channel', id: personalChannelId, title: 'c', accessHash: 0 }]
+  })
+
+  it('keeps of the wallet card only whether it holds anything', async () => {
+    const walletOf = async (walletCard?: unknown) => {
+      const answer = fullUser()
+      const profile = await fetchUserProfile(
+        tgWith({ 'users.getFullUser': { ...answer, fullUser: { ...answer.fullUser, walletCard } } }), 7, NOW)
+      expect(JSON.stringify(profile)).not.toContain('EQsecret')
+      return profile.wallet
+    }
+    const card = (balance: number) => ({ _: 'wallet.card', address: 'EQsecret', balance: Long.fromNumber(balance), stickers: [] })
+    expect(await walletOf()).toBeNull()
+    expect(await walletOf(card(0))).toBe('empty')
+    expect(await walletOf(card(1_500_000_000))).toBe('funded')
   })
 
   it('reads the posts once, without sleeping on a flood wait, and counts them', async () => {

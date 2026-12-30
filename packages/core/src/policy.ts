@@ -442,6 +442,24 @@ export const HARD_VOICE_SIGNALS: ReadonlySet<string> = new Set([
   ...OBSERVED_REPETITION_SIGNALS
 ])
 /**
+ * What an account has put into its own profile that softens the classifier's
+ * word about it — see `capSpender`. Either number is enough.
+ *
+ * 14 days to 2026-12-30, 10 297 accounts whose profile was read: the bot acted
+ * on 36 % of those without a star rating and on 5 % of those with one. Of its
+ * 1 983 acts on a model's or the arithmetic's reading, 47 fell on accounts at
+ * these bars: 19 undone by people, out of 48 undone in all, and 2 confirmed.
+ *
+ * Level 1 is not enough: hacked accounts of ordinary people carry it, and one
+ * small purchase buys it. A negative level is neither side of this: it comes
+ * from refunds and converted gifts, and 2 of 24 such accounts were acted on.
+ */
+export const SPENDER_MIN_STARS_LEVEL = 2
+export const SPENDER_MIN_GIFTS = 5
+/** Up to this many characters, a message that points nowhere is a remark, not an advert. */
+export const SPENDER_REMARK_MAX_LENGTH = 80
+
+/**
  * Below this a classifier delete spoken for by soft voices alone is stamped
  * `shadowSoftVoice` — see `softVoiceHoldShadow`. Shadow only.
  *

@@ -180,6 +180,14 @@ export interface UserSnapshot {
  *    so nothing learned at a join describes them; money spent on an account
  *    is a fact the profile carries wherever it writes.
  *
+ *    Since 2026-12-30 both soften a model's verdict: see `capSpender`.
+ *
+ *  - `wallet`: the profile shows a TON wallet card (layer 236), with or
+ *    without a balance. Added 2026-12-30, weighed by nothing: one of 16
+ *    profiles looked at had a card, and an empty one costs nothing to open.
+ *    The address and the sum are not kept: together with the account they
+ *    would tie a person to their money.
+ *
  *  - `channelPosts`: counts over the newest posts of the channel on the
  *    profile. Added 2026-11-22: a blind sample of 240 messages let through
  *    that week found the suspicious ones to be filler comments from dressed
@@ -232,6 +240,7 @@ export interface AccountTelemetry {
   profileSpend?: ProfileSpend | null
   starsLevel?: number | null
   starGifts?: number | null
+  wallet?: 'empty' | 'funded' | null
   channelPosts?: {
     fetched: number
     total: number | null

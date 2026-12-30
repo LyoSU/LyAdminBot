@@ -10,7 +10,7 @@ import {
   REPEATED_LINE_MIN_COPIES, SHORT_WAVE_MIN_ACCOUNTS, SHORT_WAVE_MIN_CHATS
 } from './pipeline.js'
 import {
-  ARRIVAL_EVIDENCE_SIGNALS, CHAT_RULED_REASON_CODES, HARD_VOICE_SIGNALS, LONE_KICK_HOLD_BELOW, LONE_WORD_HOLD_BELOW, PERSISTENT_ASK_MIN_PRIOR, SOFT_VOICE_HOLD_BELOW, OBSERVED_REPETITION_SIGNALS, OUTSIDE_EVIDENCE_SIGNALS, SELF_PRESENTATION_SIGNALS, isEnforcementAction, removesSender, PRESET_THRESHOLDS, TIMED_BAN_SECONDS, VOTE_SKIP_REASON_CODES,
+  ARRIVAL_EVIDENCE_SIGNALS, CHAT_RULED_REASON_CODES, HARD_VOICE_SIGNALS, LONE_KICK_HOLD_BELOW, LONE_WORD_HOLD_BELOW, PERSISTENT_ASK_MIN_PRIOR, SOFT_VOICE_HOLD_BELOW, OBSERVED_REPETITION_SIGNALS, OUTSIDE_EVIDENCE_SIGNALS, SELF_PRESENTATION_SIGNALS, isEnforcementAction, removesSender, PRESET_THRESHOLDS, TIMED_BAN_SECONDS, VOTE_SKIP_REASON_CODES, SPENDER_MIN_GIFTS, SPENDER_MIN_STARS_LEVEL, SPENDER_REMARK_MAX_LENGTH,
   VOTE_SKIP_MIN_AGREEMENT, VOTE_SKIP_MIN_LABELS, VOTE_SKIP_MIN_PSPAM
 } from './policy.js'
 import { contentEvidence, hasSenderStanding, mayRemoveSender } from './score.js'
@@ -5930,6 +5930,120 @@ describe('profile spend — recorded, never weighed', () => {
     for (const t of [telemetry(empty), telemetry(null)]) {
       const v = await evaluateMessage(makeInput({ user: { ...newcomer, telemetry: t } }), {})
       for (const k of KEYS) expect(v.meta).not.toHaveProperty(k)
+    }
+  })
+})
+
+describe('evaluateMessage — an account that has spent on its profile', () => {
+  type Facts = { starsLevel?: number | null; starGifts?: number | null; wallet?: 'empty' | 'funded' | null }
+  // An old account writing here for the first time, as most of them are; a
+  // fresh one is a fact against it that spending does not outweigh.
+  const stranger = { messagesInChat: 0, messagesGlobal: 0, localAgeDays: 0, predictedAgeDays: 2000, avatars: { count: 1, latestSetDaysAgo: 0 } }
+  const spent = (facts: Facts) => ({ ...stranger, telemetry: { photoDcId: null, commonChatsCount: null, ...facts } })
+  const says = (reasonCode: string, pSpam = 0.97): PipelinePorts => ({
+    llm: { classify: async () => ({ pSpam, reasonCode, evidence: null, cached: false }) as never }
+  })
+  const remark = 'я вже давно так не беру, краще зачекати трохи'
+  const longer = 'Шукаю моделей на косплей макіяж у місті, зроблю гарний образ та кілька світлин на згадку, деталі обговоримо разом'
+  const link = { visible: 'https://example.com/x', target: 'https://example.com/x', hidden: false }
+  const pointed = { text: 'Продам канал, усі деталі тут https://example.com/x', urls: [link] }
+  const run = (msg: Partial<NormalizedMessage>, facts: Facts, ports: PipelinePorts, over: Partial<ChatPolicy> = {}, user: Partial<UserSnapshot> = {}) =>
+    evaluateMessage(makeInput({ msg, user: { ...spent(facts), ...user }, policy: over }), ports)
+
+  it('leaves a short remark alone and asks nobody', async () => {
+    for (const facts of [{ starsLevel: SPENDER_MIN_STARS_LEVEL }, { starGifts: SPENDER_MIN_GIFTS }]) {
+      const v = await run({ text: remark }, facts, says('crypto_scam'))
+      expect(v).toMatchObject({ action: 'observe', needsVote: false })
+      expect(v.meta['cappedSpender']).toBe('left')
+    }
+  })
+
+  it('changes nothing below both bars, a negative level included', async () => {
+    const bare = await evaluateMessage(makeInput({ msg: { text: remark }, user: stranger }), says('crypto_scam'))
+    expect(isEnforcementAction(bare.action)).toBe(true)
+    for (const facts of [{ starsLevel: -1 }, { starsLevel: SPENDER_MIN_STARS_LEVEL - 1, starGifts: SPENDER_MIN_GIFTS - 1 }]) {
+      const v = await run({ text: remark }, facts, says('crypto_scam'))
+      expect(v).toMatchObject({ action: bare.action, needsVote: bare.needsVote })
+      expect(v.meta).not.toHaveProperty('cappedSpender')
+    }
+  })
+
+  it('takes down what leads somewhere, keeps the person and asks the chat', async () => {
+    const v = await run(pointed, { starGifts: 9 }, says('job_scam', 0.99))
+    expect(v).toMatchObject({ action: 'delete', needsVote: true, banDurationSeconds: null })
+    expect(v.meta['cappedSpender']).toBe('deleted')
+    // The fifth such message in a row still earns a removal back.
+    expect(v.meta['cappedFrom']).toBeDefined()
+  })
+
+  it('a sure job_scam on the model\'s word alone is asked about, where a stranger is not', async () => {
+    const offer = { text: 'Потрібні люди на вечір, оплата одразу, писати @some_manager', mentions: ['@some_manager'] }
+    const other = await evaluateMessage(makeInput({ msg: offer, user: stranger }), says('job_scam', 0.99))
+    expect(other.meta['voteSkipped']).toBe('job_scam')
+    const v = await run(offer, { starGifts: 9 }, says('job_scam', 0.99))
+    expect(v).toMatchObject({ action: 'delete', needsVote: true })
+    expect(v.meta).not.toHaveProperty('voteSkipped')
+  })
+
+  it('leaves a longer advert up while the chat answers, and takes it down where no chat would', async () => {
+    expect(longer.length).toBeGreaterThan(SPENDER_REMARK_MAX_LENGTH)
+    expect(await run({ text: longer }, { starGifts: 9 }, says('job_scam'))).toMatchObject({ action: 'observe', needsVote: true })
+    expect(await run({ text: longer }, { starGifts: 9 }, says('job_scam'), { votingEnabled: false })).toMatchObject({ action: 'delete', needsVote: false })
+  })
+
+  it('phishing with an address stands whole, and without one is asked about', async () => {
+    const lure = { ...pointed, text: 'Чат переноситься, заходьте сюди https://example.com/x' }
+    const plain = await evaluateMessage(makeInput({ msg: lure, user: stranger }), says('phishing'))
+    const v = await run(lure, { starsLevel: 5, starGifts: 40 }, says('phishing'))
+    expect(v).toMatchObject({ action: plain.action, needsVote: plain.needsVote })
+    expect(v.meta).not.toHaveProperty('cappedSpender')
+    expect(await run({ text: remark }, { starGifts: 40 }, says('phishing'))).toMatchObject({ action: 'observe', needsVote: true })
+  })
+
+  it('does not outweigh a record or a listing', async () => {
+    const listed = { banned: true, bannedAt: new Date(), offenses: 1, sources: ['lols' as const] }
+    for (const user of [{ spamDetections: 3 }, { externalBan: listed }, { predictedAgeDays: 10 }]) {
+      const v = await run({ text: remark }, { starsLevel: 9, starGifts: 99 }, says('crypto_scam'), {}, user)
+      const unspent = await run({ text: remark }, {}, says('crypto_scam'), {}, user)
+      expect(v.meta).not.toHaveProperty('cappedSpender')
+      expect(v).toMatchObject({ action: unspent.action, needsVote: unspent.needsVote })
+      if (v.decidedBy === 'llm') expect(isEnforcementAction(v.action)).toBe(true)
+    }
+  })
+
+  it('reads the whole window: a pitch split into short lines is asked about, small talk is not', async () => {
+    const window = (combinedText: string): PipelinePorts => ({
+      ...says('crypto_scam', 0.95),
+      session: { append: async () => ({ combinedText, count: 5 }), reset: async () => { /* noop */ } }
+    })
+    const talk = await run({ text: 'ряльна?' }, { starGifts: 9 }, window('ага\nнапевно\nряльна?'))
+    expect(talk).toMatchObject({ decidedBy: 'session', action: 'observe', needsVote: false })
+    const pitch = await run({ text: 'пиши' }, { starGifts: 9 }, window('є гарна пропозиція для всіх\nпрацюємо щодня без вихідних\nвиплати одразу ввечері\nпиши'))
+    expect(pitch).toMatchObject({ decidedBy: 'session', action: 'observe', needsVote: true })
+    const address = await run({ text: 'пиши' }, { starGifts: 9 }, window('є робота\n@some_manager\nпиши'))
+    expect(address).toMatchObject({ decidedBy: 'session', action: 'delete', needsVote: true })
+  })
+
+  it('PROPERTY: spending never makes a model verdict harsher, whatever it says', async () => {
+    const weight = (a: VerdictAction): number => removesSender(a) ? 2 : isEnforcementAction(a) ? 1 : 0
+    await fc.assert(fc.asyncProperty(
+      fc.constantFrom('job_scam', 'phishing', 'crypto_scam', 'channel_promo', 'other_spam', 'flood', 'adult_promo', 'legit_conversation'),
+      fc.double({ min: 0, max: 1, noNaN: true }), fc.constantFrom<Partial<NormalizedMessage>>({ text: remark }, { text: longer }, pointed),
+      fc.integer({ min: -3, max: 20 }), fc.integer({ min: 0, max: 300 }), fc.boolean(),
+      async (reason, pSpam, msg, starsLevel, starGifts, votingEnabled) => {
+        const base = await evaluateMessage(makeInput({ msg, user: stranger, policy: { votingEnabled } }), says(reason, pSpam))
+        const v = await run(msg, { starsLevel, starGifts }, says(reason, pSpam), { votingEnabled })
+        expect(weight(v.action)).toBeLessThanOrEqual(weight(base.action))
+      }))
+  })
+
+  it('writes the wallet card down and decides nothing by it', async () => {
+    const without = await run({ text: remark }, {}, says('crypto_scam'))
+    expect(without.meta).not.toHaveProperty('wallet')
+    for (const wallet of ['empty', 'funded'] as const) {
+      const v = await run({ text: remark }, { wallet }, says('crypto_scam'))
+      expect(v.meta['wallet']).toBe(wallet)
+      expect(v).toMatchObject({ action: without.action, needsVote: without.needsVote })
     }
   })
 })

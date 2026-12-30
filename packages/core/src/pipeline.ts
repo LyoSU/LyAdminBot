@@ -15,13 +15,13 @@
  * the outcome MORE cautious (observe), never clean.
  */
 import { classifyUrl } from './signals/urls.js'
-import type { EvaluationInput, Signal, Verdict, VerdictAction, DecidedBy } from './types.js'
+import type { EvaluationInput, NormalizedMessage, Signal, Verdict, VerdictAction, DecidedBy } from './types.js'
 import type { BurstEntry, LlmRefusal, LlmVerdict, MessageObservations, ModerationResult, PipelinePorts } from './ports.js'
 import { isLlmRefusal } from './ports.js'
 import {
   CHILD_SAFETY_HOLD_SECONDS, CSAM_HASH_MATCH, CSAM_MODERATION_MINORS, isChildSafetyMatch, moderationImageGate
 } from './child-safety.js'
-import { extractMessageSignals } from './signals/message.js'
+import { extractMessageSignals, hasPhoneNumber } from './signals/message.js'
 import {
   extractUserSignals, tenureDays, hasHardAccountVerdict, isStaleExternalBan, avatarFreshAtArrival,
   ESTABLISHED_MIN_MESSAGES, ESTABLISHED_MIN_IN_CHAT, ESTABLISHED_MIN_TENURE_DAYS
@@ -54,6 +54,7 @@ import {
   SELF_PRESENTATION_SIGNALS,
   PRESET_THRESHOLDS, captchaBlockers, chatToleratesAct, TIMED_BAN_SECONDS,
   VOTE_SKIP_MIN_PSPAM, VOTE_SKIP_REASON_CODES,
+  SPENDER_MIN_GIFTS, SPENDER_MIN_STARS_LEVEL, SPENDER_REMARK_MAX_LENGTH,
   type PolicyDecision, type PolicyInput
 } from './policy.js'
 import { burstBlob, burstSignals } from './signals/burst.js'
@@ -227,6 +228,20 @@ const isSpokenLine = (text: string): boolean => {
   if (/^[/!.]/.test(line)) return false
   return line.split(/\s+/).filter((word) => !word.startsWith('@') && /\p{L}/u.test(word)).length >= REPEATED_LINE_MIN_WORDS
 }
+/**
+ * Whether a message leads somewhere, or shows something its words do not say:
+ * the difference between an advert and a remark that `capSpender` turns on.
+ *
+ * `judgedText` is what the model read, which for a window is several messages
+ * run together, so the address may sit in one that is not in hand.
+ */
+const leadsSomewhere = (message: NormalizedMessage, judgedText: string): boolean =>
+  message.text.trim() === '' ||
+  message.urls.length > 0 || message.mentions.length > 0 || message.inlineButtons.length > 0 ||
+  message.attachments.length > 0 || message.forward !== null || message.guestBot !== null ||
+  (message.telemetry?.externalReply ?? null) !== null ||
+  /(?:https?:\/\/|www\.|\bt\.me\/|@\w{4,})/i.test(judgedText) || hasPhoneNumber(judgedText)
+
 /** Below this the model's word on a bare sum of money only asks the chat. */
 export const NAMED_SUM_HOLD_BELOW = 0.9
 /**
@@ -588,6 +603,7 @@ const evaluateCapped = async (
     if (typeof telemetry.starsLevel === 'number') meta['starsLevel'] = telemetry.starsLevel
     if (typeof telemetry.starGifts === 'number' && telemetry.starGifts > 0) meta['starGifts'] = telemetry.starGifts
     // Only what is set: an empty profile is the common case and needs no ink.
+    if (telemetry.wallet) meta['wallet'] = telemetry.wallet
     const spend = telemetry.profileSpend
     if (spend) {
       if (spend.paidDmStars !== null && spend.paidDmStars > 0) meta['paidDmStars'] = spend.paidDmStars
@@ -1125,6 +1141,54 @@ const evaluateCapped = async (
   }
 
   /**
+   * The account has spent on its profile and nothing beyond the model's reading
+   * is against it: no copy seen, no listing, no record. See
+   * `SPENDER_MIN_STARS_LEVEL` for the numbers.
+   */
+  const profileSpeaksFor = (signals: readonly Signal[]): boolean => {
+    const spent = (input.user.telemetry?.starsLevel ?? 0) >= SPENDER_MIN_STARS_LEVEL ||
+      (input.user.telemetry?.starGifts ?? 0) >= SPENDER_MIN_GIFTS
+    return spent && !signals.some((sig) => HARD_VOICE_SIGNALS.has(sig.name))
+  }
+
+  /**
+   * A model's word alone does not remove an account that has spent on its
+   * profile, and does not take down its remarks.
+   *
+   * Replayed over the 14 days to 2026-12-30, this softens 32 acts: 11 undone
+   * by people, none confirmed as spam, 21 unanswered. What it does depends on
+   * what the message could do if the model is right:
+   *  - leads somewhere: the message goes, the person stays, the chat is asked;
+   *  - a short remark that leads nowhere: left alone, and nobody is asked, since
+   *    a ballot over small talk is a public accusation of its own;
+   *  - longer than a remark, or a pitch split over several: stays up while the chat answers. Where the chat
+   *    takes no votes nothing would ever answer, so there the message goes.
+   *
+   * `phishing` is the exception. With an address in it the verdict stands
+   * whole: a hacked account keeps the gifts of the person it was taken from,
+   * and "the chat has moved, join here" is what such accounts are used for.
+   * Without one it is always asked about, however short.
+   *
+   * Applied before the other caps, which may soften it further.
+   */
+  const capSpender = (verdict: Verdict, judgedText: string): Verdict => {
+    if (!isEnforcementAction(verdict.action) || !profileSpeaksFor(verdict.signals)) return verdict
+    const pointed = leadsSomewhere(input.message, judgedText)
+    const phishing = verdict.reasonCode === 'phishing'
+    if (pointed && phishing) return verdict
+    const remark = !pointed && !phishing && judgedText.trim().length <= SPENDER_REMARK_MAX_LENGTH
+    const stays = remark || (!pointed && input.policy.votingEnabled)
+    const action: VerdictAction = stays ? 'observe' : 'delete'
+    if (action !== verdict.action && meta['cappedFrom'] === undefined) meta['cappedFrom'] = verdict.action
+    meta['cappedSpender'] = remark ? 'left' : stays ? 'asked' : 'deleted'
+    return {
+      ...verdict, action,
+      needsVote: !remark && input.policy.votingEnabled,
+      requireCaptcha: false, banDurationSeconds: null
+    }
+  }
+
+  /**
    * Whether a capped verdict on a reason people confirm may skip the vote.
    * See `VOTE_SKIP_REASON_CODES` for the numbers; this is the sender side.
    *
@@ -1150,6 +1214,9 @@ const evaluateCapped = async (
     isNewish(input) &&
     !isTrusted(input) &&
     !hasSenderStanding(verdict.signals) &&
+    // Nor somebody whose profile speaks for them: the ballots measured were
+    // overwhelmingly about accounts that had spent nothing.
+    !profileSpeaksFor(verdict.signals) &&
     !isInExchange(verdict.signals)
 
   const capSoleWitness = (verdict: Verdict, score: number): Verdict => {
@@ -2231,7 +2298,7 @@ const evaluateCapped = async (
          */
         const { pSpam: sessionScore } = scoreSignals(signals)
         if (meta['scorePSpam'] === undefined) meta['scorePSpam'] = Number(sessionScore.toFixed(4))
-        return stampLlmShadow(await holdOnChatRuling(capLoneWord(capContentOnReply(capVouchedWindow(capWindowFlood(capSoleWitness(capImitableAct(finalize(
+        return stampLlmShadow(await holdOnChatRuling(capLoneWord(capContentOnReply(capVouchedWindow(capWindowFlood(capSoleWitness(capImitableAct(capSpender(finalize(
           {
             pSpam: llmVerdict.pSpam,
             decidedBy: 'session',
@@ -2240,7 +2307,7 @@ const evaluateCapped = async (
             reasonEvidence: llmVerdict.evidence
           },
           signals
-        )), sessionScore)))))), window.combinedText)
+        ), window.combinedText)), sessionScore)))))), window.combinedText)
       }
     }
     return null
@@ -3095,7 +3162,7 @@ const evaluateCapped = async (
        *
        * `capUnearnedRemoval` is the wrong instrument here — see the session path.
        */
-      return stampLlmShadow(await holdOnChatRuling(floorNetworkFact(capNamedSum(capLoneWord(capVouchedPromo(capContentOnReply(capSoleWitness(capImitableAct(finalize(
+      return stampLlmShadow(await holdOnChatRuling(floorNetworkFact(capNamedSum(capLoneWord(capVouchedPromo(capContentOnReply(capSoleWitness(capImitableAct(capSpender(finalize(
         {
           pSpam: llmVerdict.pSpam,
           decidedBy: llmVerdict.cached ? 'llm_cached' : 'llm',
@@ -3104,7 +3171,7 @@ const evaluateCapped = async (
           reasonEvidence: llmVerdict.evidence
         },
         signals
-      )), scorePSpam))))), scorePSpam)), text)
+      ), text)), scorePSpam))))), scorePSpam)), text)
     }
     llmNeededButUnavailable = true
   }

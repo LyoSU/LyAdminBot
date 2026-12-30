@@ -34,6 +34,7 @@ export interface UserProfileFacts {
   commonChatsCount?: number | null
   starsLevel?: number | null
   starGifts?: number | null
+  wallet?: AccountTelemetry['wallet']
   channelPosts?: AccountTelemetry['channelPosts']
 }
 
@@ -67,6 +68,7 @@ const telemetryOf = (
   commonChatsCount: profile?.commonChatsCount ?? null,
   starsLevel: profile?.starsLevel ?? null,
   starGifts: profile?.starGifts ?? null,
+  wallet: profile?.wallet ?? null,
   channelPosts: profile?.channelPosts ?? null
 })
 

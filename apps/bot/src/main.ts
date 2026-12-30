@@ -4841,7 +4841,7 @@ type UserProfile = Awaited<ReturnType<typeof fetchUserProfile>>
 const EMPTY_PROFILE: UserProfile = {
   bio: null, businessTexts: [], avatars: null, unofficialClientRisk: null,
   personalChannelId: null, linkedChannel: null, latestAvatar: null,
-  commonChatsCount: null, starsLevel: null, starGifts: null, channelPosts: null
+  commonChatsCount: null, starsLevel: null, starGifts: null, wallet: null, channelPosts: null
 }
 
 /**
@@ -8159,6 +8159,7 @@ const handleMessageHere = async ({ message, isEdit, albumSiblings }: IncomingMes
           commonChatsCount: profile.commonChatsCount,
           starsLevel: profile.starsLevel,
           starGifts: profile.starGifts,
+          wallet: profile.wallet,
           channelPosts: profile.channelPosts
         }
       )
