@@ -6,7 +6,7 @@ import type {
 } from './types.js'
 import type { BurstEntry, BurstPort, ModerationResult, PipelinePorts, SessionPort } from './ports.js'
 import {
-  capLoneKick, evaluateMessage, escalatePersistentAsk, LLM_GREY_LOW, LLM_SOLE_WITNESS_SCORE, otherSpamObserveShadow, softVoiceHoldShadow, PROFILE_HOLD_SECONDS,
+  capLoneKick, evaluateMessage, noteStep, pointerKinds, escalatePersistentAsk, LLM_GREY_LOW, LLM_SOLE_WITNESS_SCORE, otherSpamObserveShadow, softVoiceHoldShadow, PROFILE_HOLD_SECONDS,
   REPEATED_LINE_MIN_COPIES, SHORT_WAVE_MIN_ACCOUNTS, SHORT_WAVE_MIN_CHATS
 } from './pipeline.js'
 import {
@@ -6045,5 +6045,63 @@ describe('evaluateMessage — an account that has spent on its profile', () => {
       expect(v.meta['wallet']).toBe(wallet)
       expect(v).toMatchObject({ action: without.action, needsVote: without.needsVote })
     }
+  })
+})
+
+describe('evaluateMessage — the record of which rule changed what', () => {
+  const stranger = { messagesInChat: 0, messagesGlobal: 0, localAgeDays: 0, predictedAgeDays: 2000, avatars: { count: 1, latestSetDaysAgo: 0 } }
+  const says = (reasonCode: string, pSpam: number): PipelinePorts => ({
+    llm: { classify: async () => ({ pSpam, reasonCode, evidence: null, cached: false }) as never }
+  })
+  const lastState = (chain: unknown) => String(chain).split(/ > |=/).at(-1)
+
+  it('names the rule, the act before it and the act after it', async () => {
+    const telemetry = { photoDcId: null, commonChatsCount: null, starGifts: 9 }
+    const msg = { text: 'Потрібні люди на вечір, оплата одразу, писати @some_manager', mentions: ['@some_manager'] }
+    const v = await evaluateMessage(makeInput({ msg, user: { ...stranger, telemetry } }), says('job_scam', 0.99))
+    expect(v.meta['chain']).toMatch(/^ban\??( > .*)? > spender=delete\?/)
+    expect(v.meta['points']).toBe('mention')
+  })
+
+  it('stays silent where nothing was changed', async () => {
+    const v = await evaluateMessage(makeInput(), says('legit_conversation', 0.02))
+    expect(v.meta).not.toHaveProperty('chain')
+    expect(v.meta).not.toHaveProperty('points')
+  })
+
+  it('drops the steps of a verdict that was itself dropped', () => {
+    const meta: Record<string, string> = { chain: 'ban > spender=delete?' }
+    noteStep(meta, 'standing', { action: 'mute', needsVote: false }, { action: 'delete', needsVote: true })
+    expect(meta['chain']).toBe('mute > standing=delete?')
+    noteStep(meta, 'lone_word', { action: 'delete', needsVote: true }, { action: 'observe', needsVote: true })
+    expect(meta['chain']).toBe('mute > standing=delete? > lone_word=observe?')
+  })
+
+  it('PROPERTY: a chain always ends in the act the verdict carries', async () => {
+    await fc.assert(fc.asyncProperty(
+      fc.constantFrom('job_scam', 'phishing', 'channel_promo', 'other_spam', 'flood', 'adult_promo', 'guest_bot_promo'),
+      fc.double({ min: 0, max: 1, noNaN: true }), fc.boolean(), fc.boolean(), fc.integer({ min: 0, max: 9 }), fc.integer({ min: 0, max: 8 }),
+      async (reason, pSpam, votingEnabled, reply, starGifts, messagesInChat) => {
+        const v = await evaluateMessage(makeInput({
+          msg: { replyTo: reply ? { authorId: 9, isSelf: false, ageSeconds: 5, textPreview: null } : null },
+          user: { ...stranger, messagesInChat, messagesGlobal: messagesInChat, telemetry: { photoDcId: null, commonChatsCount: null, starGifts } },
+          policy: { votingEnabled }
+        }), says(reason, pSpam))
+        if (v.meta['chain'] !== undefined) expect(lastState(v.meta['chain'])).toBe(`${v.action}${v.needsVote ? '?' : ''}`)
+      }))
+  })
+
+  it('a removal given back after repeated deletes is a step too', async () => {
+    const v = await escalatePersistentAsk(
+      { pSpam: 0.9, action: 'delete', needsVote: true, banDurationSeconds: null, decidedBy: 'llm', ruleId: null, signals: [], reasonCode: 'other_spam', reasonEvidence: null, meta: { cappedFrom: 'kick', chain: 'kick? > ask_first=delete?' } } as never,
+      -1, 2, 3, { askHistory: { cappedDeletes: async () => PERSISTENT_ASK_MIN_PRIOR } } as never)
+    expect(v.meta['chain']).toBe('kick? > ask_first=delete? > persistence=kick?')
+  })
+
+  it('names every way out of a message', () => {
+    const link = { visible: 'x', target: 'https://example.com', hidden: true }
+    expect(pointerKinds(makeMsg({ urls: [link], forward: { kind: 'channel', title: null } }), 'текст')).toEqual(['url', 'forward'])
+    expect(pointerKinds(makeMsg(), 'пишіть @some_manager або https://example.com')).toEqual(['url', 'mention'])
+    expect(pointerKinds(makeMsg(), 'звичайна репліка')).toEqual([])
   })
 })

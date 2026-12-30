@@ -2993,3 +2993,44 @@ describe('getWelcome — who sees the greeting', () => {
     expect(await read({ enable: true, private: true })).toBe(true)
   })
 })
+
+describe('the outcome written back onto the decision', () => {
+  type Call = { how: 'many' | 'latest'; filter: Record<string, unknown>; set: Record<string, unknown> }
+  const verdict = { decidedBy: 'llm', ruleId: null, reasonCode: 'other_spam', pSpam: 0.9, action: 'delete', signals: [], meta: {} } as never
+  const storeWith = (decisions: 'works' | 'fails') => {
+    const calls: Call[] = []
+    const note = (how: Call['how']) => async (filter: Record<string, unknown>, update: { $set: { outcome: Record<string, unknown> } }) => {
+      if (decisions === 'fails') throw new Error('down')
+      calls.push({ how, filter, set: update.$set.outcome })
+      return null
+    }
+    const written: string[] = []
+    const store = {
+      decisions: { updateMany: note('many'), findOneAndUpdate: note('latest') },
+      labels: { updateOne: async () => { written.push('label') } },
+      feedback: { updateOne: async () => { written.push('feedback') } },
+      recordLabel: MongoStore.prototype.recordLabel, recordOverride: MongoStore.prototype.recordOverride
+    } as unknown as MongoStore
+    return { store, calls, written }
+  }
+
+  it('a ballot marks every version of the message, a wordless one included', async () => {
+    const { store, calls, written } = storeWith('works')
+    await store.recordLabel({ chatId: -100, messageId: 7, userId: 42, label: 'spam', source: 'community_vote', text: '' })
+    expect(calls).toMatchObject([{ how: 'many', filter: { chatId: -100, messageId: 7 }, set: { label: 'spam', by: 'community_vote' } }])
+    expect(written).toEqual([])
+  })
+
+  it('a correction on message 0 marks the latest act on this account and nobody else', async () => {
+    const { store, calls } = storeWith('works')
+    await store.recordOverride({ chatId: -100, messageId: 0, userId: 42, adminId: 1, verdict })
+    expect(calls).toMatchObject([{ how: 'latest', filter: { chatId: -100, messageId: 0, userId: 42 }, set: { label: 'ham', by: 'admin_override' } }])
+  })
+
+  it('a failed mark does not cost the ruling', async () => {
+    const { store, written } = storeWith('fails')
+    await store.recordLabel({ chatId: -100, messageId: 7, userId: 42, label: 'ham', source: 'admin_override', text: 'текст' })
+    await store.recordOverride({ chatId: -100, messageId: 7, userId: 42, adminId: 1, verdict })
+    expect(written).toEqual(['label', 'feedback'])
+  })
+})

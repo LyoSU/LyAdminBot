@@ -114,6 +114,8 @@ import { noticeDelivery } from './quiet.js'
 const config = loadConfig()
 
 const store = new MongoStore()
+// Coolify hands the container the commit it was built from.
+store.version = /^[0-9a-f]{7,40}$/i.exec(process.env['SOURCE_COMMIT'] ?? '')?.[0].slice(0, 7) ?? null
 // Velocity/session live in Mongo (TTL-expired) so the flood window and
 // abstain accumulation survive restarts and are shared across instances.
 const sessionPort = new PersistentSessionPort(store)
@@ -10476,7 +10478,7 @@ const main = async (): Promise<void> => {
   selfId = self.id
   selfUsername = self.username
   log.info('started', {
-    username: self.username, id: self.id,
+    username: self.username, id: self.id, version: store.version,
     // Off without a key; the name-based file signals run either way.
     fileHashLookup: fileScanner !== null,
     // Off without credentials; pictures then reach the model only when

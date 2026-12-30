@@ -229,18 +229,56 @@ const isSpokenLine = (text: string): boolean => {
   return line.split(/\s+/).filter((word) => !word.startsWith('@') && /\p{L}/u.test(word)).length >= REPEATED_LINE_MIN_WORDS
 }
 /**
- * Whether a message leads somewhere, or shows something its words do not say:
- * the difference between an advert and a remark that `capSpender` turns on.
+ * What in a message leads out of it, or shows something its words do not say.
+ * Written on the row as `meta.points`: the stored text is cut short and carries
+ * no entities, so nothing read back later could tell an advert from a remark.
  *
  * `judgedText` is what the model read, which for a window is several messages
  * run together, so the address may sit in one that is not in hand.
  */
+export const pointerKinds = (message: NormalizedMessage, judgedText: string): string[] => [
+  ...(message.urls.length > 0 || /(?:https?:\/\/|www\.|\bt\.me\/)/i.test(judgedText) ? ['url'] : []),
+  ...(message.mentions.length > 0 || /@\w{4,}/.test(judgedText) ? ['mention'] : []),
+  ...(hasPhoneNumber(judgedText) ? ['phone'] : []),
+  ...(message.inlineButtons.length > 0 ? ['button'] : []),
+  ...(message.attachments.length > 0 ? ['media'] : []),
+  ...(message.forward !== null ? ['forward'] : []),
+  ...(message.guestBot !== null ? ['guest_bot'] : []),
+  ...((message.telemetry?.externalReply ?? null) !== null ? ['foreign_post'] : [])
+]
+
+/** The difference between an advert and a remark that `capSpender` turns on. */
 const leadsSomewhere = (message: NormalizedMessage, judgedText: string): boolean =>
-  message.text.trim() === '' ||
-  message.urls.length > 0 || message.mentions.length > 0 || message.inlineButtons.length > 0 ||
-  message.attachments.length > 0 || message.forward !== null || message.guestBot !== null ||
-  (message.telemetry?.externalReply ?? null) !== null ||
-  /(?:https?:\/\/|www\.|\bt\.me\/|@\w{4,})/i.test(judgedText) || hasPhoneNumber(judgedText)
+  message.text.trim() === '' || pointerKinds(message, judgedText).length > 0
+
+type Step = Pick<Verdict, 'action' | 'needsVote'>
+const stateOf = (v: Step): string => `${v.action}${v.needsVote ? '?' : ''}`
+
+/**
+ * Write down that a rule changed a verdict: `ban > spender=delete? > lone_word=observe?`,
+ * where `?` means the chat is asked. The first word is what the bot would have
+ * done with no rule in the way. Nothing is written while nothing changes.
+ *
+ * `cappedFrom` keeps one act and each rule its own marker, so the order they ran
+ * in, and which of them mattered, had to be guessed. On 2026-12-30 the guess
+ * counted two holds a later rule puts back, and nine deletes that were deletes
+ * before the rule.
+ */
+export const noteStep = <V extends Step>(meta: Verdict['meta'], rule: string, before: Step, after: V): V => {
+  const from = stateOf(before)
+  const to = stateOf(after)
+  if (from === to) return after
+  const known = typeof meta['chain'] === 'string' ? meta['chain'] : null
+  // A chain that does not end where this step begins belongs to a verdict that
+  // was dropped along the way.
+  const continues = known !== null && known.split(/ > |=/).at(-1) === from
+  meta['chain'] = `${continues ? known : from} > ${rule}=${to}`
+  return after
+}
+
+/** A rule that takes a verdict and returns one, with what it changed written down. */
+const traced = <A extends unknown[]>(rule: string, apply: (verdict: Verdict, ...rest: A) => Verdict) =>
+  (verdict: Verdict, ...rest: A): Verdict => noteStep(verdict.meta, rule, verdict, apply(verdict, ...rest))
 
 /** Below this the model's word on a bare sum of money only asks the chat. */
 export const NAMED_SUM_HOLD_BELOW = 0.9
@@ -516,7 +554,9 @@ export const escalatePersistentAsk = async (
   }
   if (!(prior >= PERSISTENT_ASK_MIN_PRIOR)) return verdict
   verdict.meta['escalatedPersistence'] = prior
-  return { ...verdict, action: (cappedFrom === 'kick' ? 'kick' : 'mute') as VerdictAction, banDurationSeconds: null }
+  return noteStep(verdict.meta, 'persistence', verdict, {
+    ...verdict, action: (cappedFrom === 'kick' ? 'kick' : 'mute') as VerdictAction, banDurationSeconds: null
+  })
 }
 
 /**
@@ -636,6 +676,8 @@ const evaluateCapped = async (
     if (carried.quoteLength !== null && carried.quoteLength > 0) meta['quoteLen'] = carried.quoteLength
     if (carried.viaBot) meta['viaBot'] = true
   }
+  const points = pointerKinds(input.message, input.message.text)
+  if (points.length > 0) meta['points'] = points.join(',')
   // The shape, never the name — see `name-shape.ts`.
   const nameShape = nameShapeOf(input.user.displayName, input.user.username)
   if (nameShape.handle !== null) meta['handleShape'] = nameShape.handle
@@ -764,6 +806,8 @@ const evaluateCapped = async (
       ASK_BEFORE_KICK_REASON_CODES.has(draft.reasonCode)
     const loneKick = !askFirst && capLoneKick(decided, draft, signals)
     const asked: PolicyDecision = askFirst || loneKick ? { ...decided, action: 'delete' } : decided
+    delete meta['chain']
+    noteStep(meta, askFirst ? 'ask_first' : 'lone_kick', decided, asked)
     if (askFirst) {
       meta['cappedFrom'] = 'kick'
       meta['cappedAskFirst'] = draft.reasonCode
@@ -799,6 +843,7 @@ const evaluateCapped = async (
     const policyDecision: PolicyDecision = heldOnBotStanding
       ? { action: 'observe', needsVote: false, banDurationSeconds: null }
       : asked
+    noteStep(meta, 'bot_standing', asked, policyDecision)
     meta['portErrors'] = portErrors
     if (portMs.length > 0) meta['portMs'] = portMs.join(',')
     /**
@@ -841,7 +886,7 @@ const evaluateCapped = async (
    * long-standing member, so the captcha is gated on the same newness the
    * removal itself required.
    */
-  const capUnearnedRemoval = (verdict: Verdict): Verdict => {
+  const capUnearnedRemoval = traced('unearned', (verdict: Verdict): Verdict => {
     meta['cappedFrom'] = verdict.action
     /**
      * And when the message was an ANSWER to somebody, do not spend the message
@@ -894,7 +939,7 @@ const evaluateCapped = async (
       requireCaptcha: mayAskCaptcha(policyInputFor(verdict.pSpam, verdict.signals)),
       reasonCode: 'content_unconfirmed'
     }
-  }
+  })
 
   /**
    * Hold a verdict to `delete` when its reason names an act ordinary members
@@ -1040,7 +1085,7 @@ const evaluateCapped = async (
    * worse outcome than the silence it replaced. Deterministic here, so the card
    * says the true reason and the action is the same one every time.
    */
-  const floorNetworkFact = (verdict: Verdict, score: number): Verdict => {
+  const floorNetworkFact = traced('network_fact', (verdict: Verdict, score: number): Verdict => {
     if (isEnforcementAction(verdict.action) || verdict.action === 'captcha') return verdict
     if (!verdict.signals.some((s) => s.name === 'avatar_shared_with_accounts')) {
       return holdUnnamedFarm(verdict, score)
@@ -1111,7 +1156,7 @@ const evaluateCapped = async (
       banDurationSeconds: null,
       reasonCode: 'shared_profile_photo'
     }
-  }
+  })
 
   /**
    * Keep a removal the classifier is the sole witness for down to a deletion
@@ -1171,7 +1216,7 @@ const evaluateCapped = async (
    *
    * Applied before the other caps, which may soften it further.
    */
-  const capSpender = (verdict: Verdict, judgedText: string): Verdict => {
+  const capSpender = traced('spender', (verdict: Verdict, judgedText: string): Verdict => {
     if (!isEnforcementAction(verdict.action) || !profileSpeaksFor(verdict.signals)) return verdict
     const pointed = leadsSomewhere(input.message, judgedText)
     const phishing = verdict.reasonCode === 'phishing'
@@ -1186,7 +1231,7 @@ const evaluateCapped = async (
       needsVote: !remark && input.policy.votingEnabled,
       requireCaptcha: false, banDurationSeconds: null
     }
-  }
+  })
 
   /**
    * Whether a capped verdict on a reason people confirm may skip the vote.
@@ -1219,7 +1264,7 @@ const evaluateCapped = async (
     !profileSpeaksFor(verdict.signals) &&
     !isInExchange(verdict.signals)
 
-  const capSoleWitness = (verdict: Verdict, score: number): Verdict => {
+  const capSoleWitness = traced('sole_witness', (verdict: Verdict, score: number): Verdict => {
     if (!isEnforcementAction(verdict.action)) return verdict
     if (score >= LLM_SOLE_WITNESS_SCORE) return verdict
     if (contentEvidence(verdict.signals).total >= LLM_SOLE_WITNESS_MIN_EVIDENCE) return verdict
@@ -1255,9 +1300,9 @@ const evaluateCapped = async (
       banDurationSeconds: null,
       requireCaptcha: mayAskCaptcha(policyInputFor(verdict.pSpam, verdict.signals))
     }
-  }
+  })
 
-  const capImitableAct = (verdict: Verdict): Verdict => {
+  const capImitableAct = traced('imitable', (verdict: Verdict): Verdict => {
     if (!IMITABLE_REASON_CODES.has(verdict.reasonCode)) return verdict
     if (!removesSender(verdict.action)) return verdict
     const earnedIt = mayRemoveSender(verdict.signals)
@@ -1274,7 +1319,7 @@ const evaluateCapped = async (
       needsVote: input.policy.votingEnabled,
       banDurationSeconds: null
     }
-  }
+  })
 
   /**
    * Hold a WINDOW verdict — the session pile or the burst blob — to `observe`
@@ -1310,7 +1355,7 @@ const evaluateCapped = async (
    * `established_user` in the first place (`extractUserSignals`), so a
    * sold long-time account keeps no standing to spend here.
    */
-  const capVouchedWindow = (verdict: Verdict): Verdict => {
+  const capVouchedWindow = traced('vouched_window', (verdict: Verdict): Verdict => {
     if (!isEnforcementAction(verdict.action)) return verdict
     const vouched = hasSenderStanding(verdict.signals)
     /**
@@ -1364,7 +1409,7 @@ const evaluateCapped = async (
       needsVote: input.policy.votingEnabled,
       banDurationSeconds: null
     }
-  }
+  })
 
   /**
    * A content verdict on a reply asks the chat before it removes anything.
@@ -1386,7 +1431,7 @@ const evaluateCapped = async (
    * stays up, and that is a price for an advert, not for a phishing link.
    * Only `delete`: a mute or a ban above it was priced on the sender.
    */
-  const capContentOnReply = (verdict: Verdict): Verdict => {
+  const capContentOnReply = traced('reply', (verdict: Verdict): Verdict => {
     if (verdict.action !== 'delete') return verdict
     if (verdict.decidedBy !== 'llm' && verdict.decidedBy !== 'llm_cached' && verdict.decidedBy !== 'session') return verdict
     if (!CHAT_RULED_REASON_CODES.has(verdict.reasonCode)) return verdict
@@ -1401,7 +1446,7 @@ const evaluateCapped = async (
       requireCaptcha: false,
       banDurationSeconds: null
     }
-  }
+  })
 
   /**
    * A classifier's delete of one message, on a reason that names no harm, from
@@ -1431,7 +1476,7 @@ const evaluateCapped = async (
    * This re-prices a ceiling set on 2026-08-07, when standing on an imitable
    * reason was made to stop at delete-and-ask. The asking has since answered.
    */
-  const capVouchedPromo = (verdict: Verdict): Verdict => {
+  const capVouchedPromo = traced('vouched_promo', (verdict: Verdict): Verdict => {
     if (verdict.action !== 'delete') return verdict
     if (!CHAT_RULED_REASON_CODES.has(verdict.reasonCode)) return verdict
     if (!hasSenderStanding(verdict.signals)) return verdict
@@ -1445,7 +1490,7 @@ const evaluateCapped = async (
       requireCaptcha: false,
       banDurationSeconds: null
     }
-  }
+  })
 
   /**
    * A classifier's delete that nothing else in the pipeline speaks for: the
@@ -1469,7 +1514,7 @@ const evaluateCapped = async (
    * answer to measure. A question nobody answers leaves the message up, the
    * same price `holdOnChatRuling` pays and for the same reasons only.
    */
-  const capLoneWord = (verdict: Verdict): Verdict => {
+  const capLoneWord = traced('lone_word', (verdict: Verdict): Verdict => {
     if (verdict.action !== 'delete' || !verdict.needsVote) return verdict
     if (verdict.decidedBy !== 'llm' && verdict.decidedBy !== 'llm_cached' && verdict.decidedBy !== 'session') return verdict
     if (!CHAT_RULED_REASON_CODES.has(verdict.reasonCode)) return verdict
@@ -1480,7 +1525,7 @@ const evaluateCapped = async (
     if (meta['cappedFrom'] === undefined) meta['cappedFrom'] = verdict.action
     meta['cappedLoneWord'] = verdict.reasonCode
     return { ...verdict, action: 'observe' as VerdictAction, requireCaptcha: false, banDurationSeconds: null }
-  }
+  })
 
   /**
    * The ceiling for a message read only because it names a sum of money.
@@ -1497,7 +1542,7 @@ const evaluateCapped = async (
    * model called spam carried one of those, and so does any newcomer.
    */
   let strangerNamesSum = false
-  const capNamedSum = (verdict: Verdict): Verdict => {
+  const capNamedSum = traced('named_sum', (verdict: Verdict): Verdict => {
     if (!strangerNamesSum || !isEnforcementAction(verdict.action)) return verdict
     const spokenFor = verdict.signals.some((sig) => sig.name !== 'fresh_account' && HARD_VOICE_SIGNALS.has(sig.name))
     if (spokenFor) return verdict
@@ -1507,7 +1552,7 @@ const evaluateCapped = async (
       meta['cappedNamedSum'] = true
     }
     return { ...verdict, action, needsVote: input.policy.votingEnabled, requireCaptcha: false, banDurationSeconds: null }
-  }
+  })
 
   /**
    * Leave the message up and only ask, in a chat whose people keep answering
@@ -1522,7 +1567,9 @@ const evaluateCapped = async (
    * sender who is not arriving: in a chat that tolerates the reason those
    * describe the people it tolerates.
    */
-  const holdOnChatRuling = async (verdict: Verdict): Promise<Verdict> => {
+  const holdOnChatRuling = async (verdict: Verdict): Promise<Verdict> =>
+    noteStep(meta, 'chat_ruling', verdict, await chatRulingOn(verdict))
+  const chatRulingOn = async (verdict: Verdict): Promise<Verdict> => {
     if (verdict.action !== 'delete' || !verdict.needsVote) return verdict
     if (!CHAT_RULED_REASON_CODES.has(verdict.reasonCode)) return verdict
     const arrived = verdict.signals.some((s) => ARRIVAL_EVIDENCE_SIGNALS.has(s.name))
@@ -1574,7 +1621,7 @@ const evaluateCapped = async (
    * runs before this and its answer — what the ladder ORIGINALLY reached — is
    * the more informative of the two.
    */
-  const capWindowFlood = (verdict: Verdict): Verdict => {
+  const capWindowFlood = traced('window_flood', (verdict: Verdict): Verdict => {
     if (verdict.reasonCode !== 'flood') return verdict
     // A captcha is a mute until answered, so it is held with the rest: before
     // 2026-12-12 `flood` at 0.5 still muted a newcomer behind a captcha while
@@ -1589,7 +1636,7 @@ const evaluateCapped = async (
       requireCaptcha: false,
       banDurationSeconds: null
     }
-  }
+  })
 
   const none = (decidedBy: DecidedBy, reasonCode: string, signals: Signal[] = []): Verdict =>
     finalize(
@@ -2176,12 +2223,12 @@ const evaluateCapped = async (
         (input.policy.wornRuleIds ?? []).includes(verdict.ruleId)) {
       meta['cappedFrom'] = verdict.action
       meta['cappedWornRule'] = true
-      return {
+      return noteStep(meta, 'worn_rule', verdict, {
         ...verdict,
         action: 'delete' as VerdictAction,
         needsVote: input.policy.votingEnabled,
         banDurationSeconds: null
-      }
+      })
     }
     return verdict
   }
@@ -2394,12 +2441,12 @@ const evaluateCapped = async (
    * take the message down. A removal the message evidence earned is left as it
    * was: none happened in the fortnight, so there is nothing to price it on.
    */
-  const askOnBurst = (verdict: Verdict): Verdict => {
+  const askOnBurst = traced('burst_ask', (verdict: Verdict): Verdict => {
     if (verdict.action !== 'delete' || !verdict.needsVote) return verdict
     if (meta['cappedFrom'] === undefined) meta['cappedFrom'] = verdict.action
     meta['cappedBurstAsk'] = verdict.reasonCode
     return { ...verdict, action: 'observe' as VerdictAction, requireCaptcha: false, banDurationSeconds: null }
-  }
+  })
 
   /**
    * Whether anything about the ACCOUNT spoke — used twice below, so computed
@@ -2809,12 +2856,12 @@ const evaluateCapped = async (
       // its note carries the price of the other one — of six reversals still
       // called spam on replay, three read `content_unconfirmed` and no longer
       // said which stage had produced them.
-      return {
+      return noteStep(meta, 'forward_origin', verdict, {
         ...verdict,
         action: 'delete' as VerdictAction,
         needsVote: input.policy.votingEnabled,
         banDurationSeconds: null
-      }
+      })
     }
     if (reputation === 'suspicious') {
       const title = input.message.forward.title
@@ -3203,7 +3250,7 @@ const evaluateCapped = async (
   // would let this guard pass a removal of "thanks!" on arithmetic alone — the
   // one thing the wave was let out of the low-information branch NOT to allow.
   if ((!decisive || shortWave || strangerNamesSum) && isEnforcementAction(verdict.action)) {
-    return {
+    return noteStep(meta, 'soft_shape', verdict, {
       ...verdict,
       action: 'observe' as VerdictAction,
       // When the reader this branch waits for was asked and did not answer,
@@ -3211,7 +3258,7 @@ const evaluateCapped = async (
       needsVote: llmNeededButUnavailable && input.policy.votingEnabled,
       banDurationSeconds: null,
       reasonCode: 'soft_shape_only'
-    }
+    })
   }
 
   // Content-confirmation cap. Arithmetic wants the sender gone, the message
@@ -3244,12 +3291,12 @@ const evaluateCapped = async (
   if (removesSender(verdict.action) && hasSenderStanding(signals)) {
     meta['cappedFrom'] = verdict.action
     meta['cappedStanding'] = true
-    return {
+    return noteStep(meta, 'standing', verdict, {
       ...verdict,
       action: 'delete' as VerdictAction,
       needsVote: input.policy.votingEnabled,
       banDurationSeconds: null
-    }
+    })
   }
 
   // Fail-safe: when the LLM was needed but unavailable (rate limit, outage),
@@ -3264,12 +3311,12 @@ const evaluateCapped = async (
     (verdict.action === 'observe' && !verdict.needsVote)
   if (llmRefused && passesSilently) return refusedVerdict(signals, scorePSpam)
   if (llmNeededButUnavailable && passesSilently) {
-    return {
+    return noteStep(meta, 'llm_unavailable', verdict, {
       ...verdict,
       action: 'observe' as VerdictAction,
       needsVote: input.policy.votingEnabled,
       reasonCode: 'llm_unavailable_grey_zone'
-    }
+    })
   }
 
   // Nothing was found, and the sender has not earned the benefit of that doubt.

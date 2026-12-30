@@ -512,9 +512,44 @@ export interface RightsPmRecord {
   muted: boolean
 }
 
+/** How a decision ended: a person's ruling, or a question nobody settled. */
+export type DecisionOutcome = 'ham' | 'spam' | 'expired'
+
+/**
+ * Write how a decision ended onto the decision itself, for whoever reads the
+ * record back: until 2026-12-30 it took a join over labels, feedback and votes.
+ *
+ * A copy, never the source. Those collections stay what the bot itself reads,
+ * and a failure here is swallowed: the ruling has been given either way.
+ *
+ * Every row of the message is marked, because an edited one has a row per
+ * version and the ruling is about the message. Message 0 is shared by every
+ * account screen in a chat, so there only this account's latest act is marked.
+ * A later ruling replaces an earlier one; running out of time replaces nothing.
+ */
+const noteOutcome = async (
+  rows: () => Collection<Document>,
+  about: { chatId: number; messageId: number; userId: number | null },
+  label: DecisionOutcome, by: string
+): Promise<void> => {
+  try {
+    const { chatId, messageId, userId } = about
+    const set = { $set: { outcome: { label, by, at: new Date() } } }
+    if (messageId > 0) {
+      await rows().updateMany({ chatId, messageId, ...(label === 'expired' ? { outcome: { $exists: false } } : {}) }, set)
+    } else if (userId !== null) {
+      await rows().findOneAndUpdate(
+        { chatId, messageId, userId, action: { $nin: ['none', 'observe'] } }, set, { sort: { createdAt: -1 } }
+      )
+    }
+  } catch { /* measurement only */ }
+}
+
 export class MongoStore {
   private client: MongoClient | null = null
   private db: Db | null = null
+  /** The commit this process runs, stamped on every decision. Null when nobody said. */
+  version: string | null = null
 
   async connect(uri: string): Promise<void> {
     this.client = new MongoClient(uri)
@@ -2003,6 +2038,7 @@ export class MongoStore {
       ...(params.editBaseline === undefined ? {} : { editBaseline: params.editBaseline }),
       ...(params.execution === undefined ? {} : { execution: params.execution }),
       ...(params.quiet === true ? { quiet: true } : {}),
+      ...(this.version ? { version: this.version } : {}),
       latencyMs: params.latencyMs,
       createdAt: new Date()
     })
@@ -2139,6 +2175,8 @@ export class MongoStore {
     decidedBy?: string | undefined
     reasonCode?: string | undefined
   }): Promise<void> {
+    // Before the text is looked at: a wordless message is ruled on too.
+    await noteOutcome(() => this.decisions, params, params.label, params.source)
     const text = truncate(params.text.trim(), LABEL_TEXT_MAX)
     if (text === '') return
     await this.labels.updateOne({ chatId: params.chatId, messageId: params.messageId }, {
@@ -2782,6 +2820,7 @@ export class MongoStore {
         { returnDocument: 'before' }
       )
       if (!doc) continue
+      await noteOutcome(() => this.decisions, { chatId, messageId, userId: null }, 'expired', 'vote')
       const prompt = doc['promptMessageId']
       const summonMessage = doc['summonMessageId']
       claimed.push({
@@ -2984,6 +3023,7 @@ export class MongoStore {
         meta: params.verdict.meta
       }
     }, { upsert: true })
+    await noteOutcome(() => this.decisions, params, 'ham', source === 'admin' ? 'admin_override' : source)
 
     // Deactivate the matched signature so it never fires again — an admin
     // decision only. A signature fires in every chat for the next ninety days,

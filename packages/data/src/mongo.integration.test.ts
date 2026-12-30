@@ -152,3 +152,41 @@ describe.skipIf(!uri)('bumpVelocity against a live server', () => {
     expect(await bump(-1, 10, 3)).toEqual({ count: 3, chatCount: 1, userCount: 1, senderCopies: 1 })
   })
 })
+
+/** A ruling replaces whatever stood before it; running out of time replaces nothing. */
+describe.skipIf(!uri)('decision outcomes against a live server', () => {
+  const store = new MongoStore()
+  const chatId = -104
+  beforeAll(async () => {
+    await store.connect(uri as string)
+    store.version = 'abc1234'
+  })
+  afterAll(async () => {
+    await Promise.all([store.decisions.deleteMany({ chatId }), store.labels.deleteMany({ chatId }), store.votes.deleteMany({ chatId })])
+    await store.close()
+  })
+  const decide = (messageId: number): Promise<void> => store.recordDecision({
+    chatId, userId: 42, messageId, textPreview: 'text', latencyMs: 1,
+    verdict: { pSpam: 0.9, action: 'delete', needsVote: true, banDurationSeconds: null, decidedBy: 'llm', ruleId: null, signals: [], reasonCode: 'other_spam', reasonEvidence: null, meta: {} }
+  })
+  const lapse = async (messageId: number): Promise<void> => {
+    await store.openVote({ chatId, messageId, targetUserId: 42, targetLabel: 't', textPreview: 'text', openedBy: 1 })
+    await store.votes.updateOne({ chatId, messageId }, { $set: { expiresAt: new Date(0) } })
+    await store.claimExpiredVotes()
+  }
+  const outcomes = async (messageId: number): Promise<unknown[]> =>
+    (await store.decisions.find({ chatId, messageId }).toArray())
+      .map((d) => [d['version'], (d['outcome'] as { label?: string } | undefined)?.label])
+
+  it('an expired vote marks an unanswered decision and leaves an answered one', async () => {
+    await decide(1)
+    await lapse(1)
+    expect(await outcomes(1)).toEqual([['abc1234', 'expired']])
+    await store.recordLabel({ chatId, messageId: 1, userId: 42, label: 'ham', source: 'admin_override', text: 'text' })
+    expect(await outcomes(1)).toEqual([['abc1234', 'ham']])
+    await decide(2)
+    await store.recordLabel({ chatId, messageId: 2, userId: 42, label: 'spam', source: 'community_vote', text: 'text' })
+    await lapse(2)
+    expect(await outcomes(2)).toEqual([['abc1234', 'spam']])
+  })
+})
